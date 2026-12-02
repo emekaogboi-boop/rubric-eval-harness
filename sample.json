@@ -1,0 +1,32 @@
+{
+  "id": "sample-grounding",
+  "title": "Sample grounding check",
+  "sources": [
+    {
+      "id": "release",
+      "title": "Sample release",
+      "locator": "Paragraph 1",
+      "content": "Northstar Systems reported revenue of $2.4 billion for the second quarter, an increase of 8% from the second quarter of the prior year."
+    }
+  ],
+  "rubric": {
+    "id": "sample-rubric",
+    "name": "Grounded summary",
+    "scale": "1-5",
+    "criteria": [
+      {
+        "id": "revenue",
+        "name": "Revenue",
+        "description": "Report revenue of $2.4 billion and the 8% year-over-year increase; do not change either source value.",
+        "weight": 1
+      }
+    ]
+  },
+  "modelOutputs": [
+    {
+      "modelId": "sample-answer",
+      "label": "Sample answer",
+      "answer": "Northstar Systems reported revenue of $2.4 billion for the second quarter. Revenue increased 8% from the prior-year quarter."
+    }
+  ]
+}
