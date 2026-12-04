@@ -1,0 +1,193 @@
+{
+  "description": "Unlabeled fixtures that exercise places where JavaScript and Python regex, rounding, or number formatting could diverge. They feed the TypeScript/Python parity check only; they carry no expected verdicts.",
+  "answers": [
+    {
+      "id": "round-half-up-quality-score",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10."}],
+      "answer": "Revenue was $11. Revenue was $12. Revenue was $13. Revenue was $14. Revenue was $15. Revenue was $16. The moon is made of cheese. Penguins eat fish."
+    },
+    {
+      "id": "unicode-whitespace-between-claims",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10. Costs were $4."}],
+      "answer": "Revenue was $10.\u00a0Costs were $5.\u2003Revenue was $10.\u3000Costs were $4."
+    },
+    {
+      "id": "next-line-and-separator-controls",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10."}],
+      "answer": "Revenue was $10.\u0085Revenue was $11.\u001cRevenue was $12."
+    },
+    {
+      "id": "byte-order-mark-and-bullets",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10."}],
+      "answer": "\ufeff\u2022 Revenue was $10.\n\u2022 Revenue was $11."
+    },
+    {
+      "id": "fullwidth-digits",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was 10 dollars."}],
+      "answer": "Revenue was \uff11\uff10 dollars."
+    },
+    {
+      "id": "crlf-source-and-answer",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10.\r\nCosts were $4.\r\nProfit was $6."}],
+      "answer": "Revenue was $10.\r\nCosts were $5.\r\nProfit was $6."
+    },
+    {
+      "id": "numeric-suffix-forms",
+      "sources": [{"id": "s1", "title": "Source", "content": "Growth was 8% and she placed 3rd in 2021, up from 1,200 to 1,350."}],
+      "answer": "Growth was 8% and she placed 2nd in 2021, up from 1,200 to 1,350."
+    },
+    {
+      "id": "negation-and-antonym-mix",
+      "sources": [{"id": "s1", "title": "Source", "content": "Access is allowed. Scores did not rise."}],
+      "answer": "Access is prohibited. Scores rose. Scores did not rise."
+    },
+    {
+      "id": "ties-pick-first-passage",
+      "sources": [
+        {"id": "s1", "title": "First", "locator": "p1", "content": "The valve opens at 40 psi."},
+        {"id": "s2", "title": "Second", "locator": "p2", "content": "The valve opens at 40 psi."}
+      ],
+      "answer": "The valve opens at 40 psi."
+    },
+    {
+      "id": "empty-and-no-sources",
+      "sources": [],
+      "answer": "Anything at all."
+    }
+  ],
+  "rubrics": [
+    {
+      "id": "doctor-basic",
+      "rubric": {
+        "totalWeight": 5,
+        "criteria": [{"id": "quality", "name": "Good response", "description": "Give a clear and accurate answer.", "weight": 2}]
+      }
+    },
+    {
+      "id": "float-sum-within-tolerance",
+      "rubric": {
+        "totalWeight": 0.3,
+        "criteria": [
+          {"id": "a", "name": "A", "description": "State the value; do not guess.", "weight": 0.1},
+          {"id": "b", "name": "B", "description": "State the unit; do not guess.", "weight": 0.2}
+        ]
+      }
+    },
+    {
+      "id": "float-sum-message-format",
+      "rubric": {
+        "totalWeight": 0.4,
+        "criteria": [
+          {"id": "a", "name": "A", "description": "State the value; do not guess.", "weight": 0.1},
+          {"id": "b", "name": "B", "description": "State the unit; do not guess.", "weight": 0.2}
+        ]
+      }
+    },
+    {
+      "id": "invalid-and-duplicate-weights",
+      "rubric": {
+        "criteria": [
+          {"id": "dup", "name": "One", "description": "Never invent facts.", "weight": 1},
+          {"id": "dup", "name": "Two", "description": "Never invent facts.", "weight": 0},
+          {"id": "neg", "name": "Three", "description": "Never invent facts.", "weight": -1},
+          {"id": "missing", "name": "Four", "description": "Never invent facts."},
+          {"id": "text", "name": "Five", "description": "Never invent facts.", "weight": "2"}
+        ]
+      }
+    },
+    {
+      "id": "integer-valued-float-total",
+      "rubric": {
+        "totalWeight": 5.0,
+        "criteria": [{"id": "a", "name": "A", "description": "State the value; do not guess.", "weight": 2}]
+      }
+    },
+    {
+      "id": "large-total-exponent-format",
+      "rubric": {
+        "totalWeight": 1e22,
+        "criteria": [{"id": "a", "name": "A", "description": "State the value; do not guess.", "weight": 1e21}]
+      }
+    },
+    {
+      "id": "small-total-exponent-format",
+      "rubric": {
+        "totalWeight": 0.0000001,
+        "criteria": [{"id": "a", "name": "A", "description": "State the value; do not guess.", "weight": 2e-7}]
+      }
+    },
+    {
+      "id": "null-total-weight",
+      "rubric": {
+        "totalWeight": null,
+        "criteria": [{"id": "a", "name": "A", "description": "State the value; do not guess.", "weight": 1}]
+      }
+    },
+    {
+      "id": "clean-rubric",
+      "rubric": {
+        "totalWeight": 3,
+        "criteria": [
+          {"id": "a", "name": "Revenue", "description": "Report the revenue figure from the source; do not invent values.", "weight": 1},
+          {"id": "b", "name": "Growth", "description": "Report the growth rate from the source; avoid rounding it.", "weight": 2}
+        ]
+      }
+    },
+    {
+      "id": "rewrite-trims-whitespace",
+      "rubric": {
+        "criteria": [{"id": "a", "name": "A", "description": "  Give a good answer. \n", "weight": 1}]
+      }
+    },
+    {
+      "id": "vague-term-next-to-non-ascii-letter",
+      "rubric": {
+        "criteria": [{"id": "a", "name": "A", "description": "Be clear\u00e9 and Nice.", "weight": 1}]
+      }
+    },
+    {
+      "id": "vague-term-in-scoring-guidance",
+      "rubric": {
+        "criteria": [{"id": "a", "name": "A", "description": "State the value.", "weight": 1, "scoringGuidance": ["5: a HIGH QUALITY answer", "1: wrong"]}]
+      }
+    },
+    {
+      "id": "curly-apostrophe-constraint",
+      "rubric": {
+        "criteria": [{"id": "a", "name": "A", "description": "Don\u2019t add facts.", "weight": 1}]
+      }
+    },
+    {
+      "id": "empty-rubric",
+      "rubric": {"criteria": []}
+    }
+  ],
+  "judgeScores": [
+    {
+      "id": "round-half-up-agreement",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 1},
+        {"judgeId": "j2", "itemId": "x", "score": 2},
+        {"judgeId": "j3", "itemId": "x", "score": 3},
+        {"judgeId": "j4", "itemId": "x", "score": 4},
+        {"judgeId": "j1", "itemId": "y", "score": 5},
+        {"judgeId": "j2", "itemId": "y", "score": 6},
+        {"judgeId": "j1", "itemId": "z", "score": 7},
+        {"judgeId": "j2", "itemId": "z", "score": 7}
+      ]
+    },
+    {
+      "id": "position-bias",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 90, "position": "A", "runId": "r1"},
+        {"judgeId": "j2", "itemId": "x", "score": 80, "position": "B", "runId": "r1"},
+        {"judgeId": "j1", "itemId": "y", "score": 90, "position": "A", "runId": "r2"},
+        {"judgeId": "j2", "itemId": "y", "score": 80, "position": "B", "runId": "r2"}
+      ]
+    },
+    {
+      "id": "single-judge",
+      "scores": [{"judgeId": "j1", "itemId": "x", "score": 3.5}]
+    }
+  ]
+}

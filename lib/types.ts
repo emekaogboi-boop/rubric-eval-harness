@@ -67,7 +67,8 @@ export interface ClaimAssessment {
   claimId: string;
   claim: string;
   verdict: ClaimVerdict;
-  confidence?: number;
+  /** Fraction of claim terms found in the matched passage (lexical overlap, not a probability). */
+  matchScore?: number;
   rationale: string;
   evidence: EvidenceTrace[];
 }

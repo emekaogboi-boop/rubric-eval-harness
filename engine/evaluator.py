@@ -1,11 +1,19 @@
-"""Offline rubric, evidence, and judge-consistency evaluation helpers."""
+"""Offline rubric, evidence, and judge-consistency evaluation helpers.
+
+Claim matching is a lexical and numeric heuristic. It compares shared terms,
+numbers, negations, and a short antonym list. It does not perform semantic
+entailment, so treat its verdicts as a triage aid, not as ground truth.
+"""
 
 from __future__ import annotations
 
+import html
+import json
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
-from math import isclose, isfinite
+from decimal import Decimal
+from math import floor, isfinite
 from typing import Any
 
 VAGUE_TERMS = (
@@ -18,10 +26,18 @@ VAGUE_TERMS = (
     "effective",
     "high quality",
 )
+# lib/engine.ts uses JavaScript regex semantics: ASCII-only \b and \d, and a fixed
+# whitespace set. Every pattern here is built to match so both engines agree.
+JS_WHITESPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+_WS = f"[{re.escape(JS_WHITESPACE)}]"
 NEGATIVE_CONSTRAINT = re.compile(
     r"\b(?:do not|don't|must not|should not|never|avoid|without|mustn't|cannot|can't)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
+NUMBER_PATTERN = re.compile(r"\b\d+(?:[,.]\d+)*(?:%|st|nd|rd|th)?\b", re.ASCII)
 STOP_WORDS = set(
     "a an and are as at be been being by can could did do does for from had has have "
     "he her him his i if in into is it its may might must of on or our should that "
@@ -45,6 +61,44 @@ ANTONYMS = (
 )
 
 
+def _js_trim(text: str) -> str:
+    return text.strip(JS_WHITESPACE)
+
+
+def _round_half_up(value: float) -> int:
+    """Match JavaScript Math.round; Python's round() rounds halves to even."""
+    return floor(value + 0.5)
+
+
+def _js_number(value: float) -> str:
+    """Format a number the way JavaScript's String(number) does."""
+    value = float(value)
+    if value != value:
+        return "NaN"
+    if value in (float("inf"), float("-inf")):
+        return "Infinity" if value > 0 else "-Infinity"
+    if value == 0:
+        return "0"
+    sign = "-" if value < 0 else ""
+    _, raw, exponent = Decimal(repr(abs(value))).as_tuple()
+    digits = "".join(map(str, raw))
+    stripped = digits.rstrip("0")
+    exponent += len(digits) - len(stripped)
+    digits = stripped
+    count = len(digits)
+    point = count + exponent
+    if count <= point <= 21:
+        body = digits + "0" * (point - count)
+    elif 0 < point <= 21:
+        body = f"{digits[:point]}.{digits[point:]}"
+    elif -6 < point <= 0:
+        body = "0." + "0" * -point + digits
+    else:
+        mantissa = digits if count == 1 else f"{digits[0]}.{digits[1:]}"
+        body = f"{mantissa}e{'+' if point > 0 else '-'}{abs(point - 1)}"
+    return sign + body
+
+
 def _rewrite_description(description: str) -> str:
     replacements = (
         (r"\bgood\b", "meets the stated requirement"),
@@ -58,9 +112,9 @@ def _rewrite_description(description: str) -> str:
     )
     improved = description
     for pattern, replacement in replacements:
-        improved = re.sub(pattern, replacement, improved, flags=re.IGNORECASE)
+        improved = re.sub(pattern, replacement, improved, flags=re.IGNORECASE | re.ASCII)
     if not NEGATIVE_CONSTRAINT.search(improved):
-        improved = improved.rstrip(". ") + (
+        improved = _js_trim(improved).rstrip(". ") + (
             "; do not add unsupported claims or contradict the supplied requirements."
         )
     return improved
@@ -68,9 +122,18 @@ def _rewrite_description(description: str) -> str:
 
 def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """Report vague language, missing negative constraints, and invalid weights."""
+    if not isinstance(rubric, dict):
+        raise ValueError("Rubric must be an object.")
+    criteria = rubric.get("criteria", [])
+    if not isinstance(criteria, list) or not all(isinstance(item, dict) for item in criteria):
+        raise ValueError("Rubric criteria must be a list of objects.")
+    declared = rubric.get("totalWeight")
+    if declared is not None and (
+        not isinstance(declared, (int, float)) or isinstance(declared, bool) or not isfinite(declared)
+    ):
+        raise ValueError("Rubric totalWeight must be a finite number.")
     warnings: list[dict[str, Any]] = []
     rewrites: list[dict[str, str]] = []
-    criteria = rubric.get("criteria", [])
     seen_ids: set[str] = set()
     invalid_weight_ids: list[str] = []
     total_weight = 0.0
@@ -81,7 +144,12 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
             invalid_weight_ids.append(criterion_id)
         seen_ids.add(criterion_id)
         weight = criterion.get("weight")
-        if not isinstance(weight, (int, float)) or isinstance(weight, bool) or weight <= 0:
+        if (
+            not isinstance(weight, (int, float))
+            or isinstance(weight, bool)
+            or not isfinite(weight)
+            or weight <= 0
+        ):
             invalid_weight_ids.append(criterion_id)
         else:
             total_weight += weight
@@ -89,8 +157,14 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         name = str(criterion.get("name", ""))
         description = str(criterion.get("description", ""))
         guidance = criterion.get("scoringGuidance", [])
+        if not isinstance(guidance, list):
+            raise ValueError("Criterion scoringGuidance must be a list.")
         text = f"{name} {description} {' '.join(map(str, guidance))}"
-        matched = [term for term in VAGUE_TERMS if re.search(rf"\b{re.escape(term)}\b", text, re.I)]
+        matched = [
+            term
+            for term in VAGUE_TERMS
+            if re.search(rf"\b{re.escape(term)}\b", text, re.IGNORECASE | re.ASCII)
+        ]
         if matched:
             warnings.append(
                 {
@@ -135,8 +209,7 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 
     declared_weight = rubric.get("totalWeight")
     if invalid_weight_ids or (
-        declared_weight is not None
-        and not isclose(total_weight, declared_weight, rel_tol=1e-9, abs_tol=1e-9)
+        declared_weight is not None and abs(total_weight - declared_weight) > 1e-9
     ):
         unique_ids = list(dict.fromkeys(invalid_weight_ids))
         warnings.append(
@@ -145,13 +218,14 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                 "code": "weight_mismatch",
                 "severity": "high",
                 "message": (
-                    f"Criterion weights total {total_weight:g}, but the rubric declares {declared_weight}."
+                    f"Criterion weights total {_js_number(total_weight)}, but the rubric declares "
+                    f"{_js_number(declared_weight)}."
                     if declared_weight is not None
                     else "Criterion weights must be unique, finite, positive values."
                 ),
                 "criterionIds": unique_ids,
                 "suggestedFix": (
-                    f"Adjust the criterion weights so they sum to {declared_weight}."
+                    f"Adjust the criterion weights so they sum to {_js_number(declared_weight)}."
                     if declared_weight is not None
                     else "Give every criterion a unique ID and a finite positive weight."
                 ),
@@ -170,19 +244,21 @@ def _tokenize(text: str) -> list[str]:
 
 def _split_passages(content: str) -> list[str]:
     return [
-        part.strip()
-        for part in re.findall(r"[^\n]+?(?:[.!?](?=\s|$)|(?=\n|$))", content)
-        if part.strip()
+        part
+        for part in (
+            _js_trim(match)
+            for match in re.findall(rf"[^\n]+?(?:[.!?](?={_WS}|$)|(?=\n|$))", content)
+        )
+        if part
     ]
 
 
 def _split_claims(answer: str) -> list[str]:
-    claims = re.split(r"\n+|(?<=[.!?])\s+", answer)
-    return [
-        re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", claim).strip()
-        for claim in claims
-        if claim.strip()
-    ]
+    claims = re.split(rf"\n+|(?<=[.!?]){_WS}+", answer)
+    cleaned = (
+        _js_trim(re.sub(rf"^{_WS}*(?:[-*•]|\d+[.)]){_WS}*", "", claim)) for claim in claims
+    )
+    return [claim for claim in cleaned if claim]
 
 
 def _has_contradiction(claim: str, passage: str) -> bool:
@@ -218,8 +294,8 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
         }
 
     overlap_ratio, source, passage = candidates[0]
-    claim_numbers = re.findall(r"\b\d+(?:[,.]\d+)*(?:%|st|nd|rd|th)?\b", claim.lower())
-    passage_numbers = re.findall(r"\b\d+(?:[,.]\d+)*(?:%|st|nd|rd|th)?\b", passage.lower())
+    claim_numbers = NUMBER_PATTERN.findall(claim.lower())
+    passage_numbers = NUMBER_PATTERN.findall(passage.lower())
     numeric_conflict = bool(claim_numbers) and overlap_ratio >= 0.25 and any(
         number not in passage_numbers for number in claim_numbers
     )
@@ -227,14 +303,14 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
     if numeric_conflict or contradiction:
         verdict = "contradicted"
         rationale = (
-            "The relevant source passage contains different numeric values."
+            "Heuristic flag: a number in the claim does not appear in the best-matching passage."
             if numeric_conflict
-            else "The relevant source passage states the opposite polarity or outcome."
+            else "Heuristic flag: negation or an opposing term differs from the best-matching passage."
         )
         relation = "contradicts"
     elif overlap_ratio >= 0.5:
         verdict = "supported"
-        rationale = "The claim's key terms match the quoted source passage."
+        rationale = "Most key terms in the claim also appear in the quoted passage (lexical match)."
         relation = "supports"
     else:
         verdict = "unsupported"
@@ -252,7 +328,7 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
     return {
         **base,
         "verdict": verdict,
-        "confidence": min(0.99, max(0.5, overlap_ratio)),
+        "matchScore": min(0.99, max(0.5, overlap_ratio)),
         "rationale": rationale,
         "evidence": [evidence],
     }
@@ -269,7 +345,9 @@ def _quality_score(claims: list[dict[str, Any]]) -> int:
     if not claims:
         return 0
     values = {"supported": 1.0, "unsupported": 0.25, "contradicted": 0.0, "unverifiable": 0.5}
-    return round(sum(values[claim["verdict"]] for claim in claims) / len(claims) * 100)
+    return _round_half_up(
+        sum(values[claim["verdict"]] for claim in claims) / len(claims) * 100
+    )
 
 
 def evaluate_answer(answer: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
@@ -280,6 +358,10 @@ def evaluate_answer(answer: str, sources: list[dict[str, Any]]) -> dict[str, Any
 def analyze_judge_trust(scores: list[dict[str, Any]]) -> dict[str, Any]:
     if not scores:
         raise ValueError("At least one judge score is required.")
+    if not all(isinstance(item, dict) for item in scores):
+        raise ValueError("Each judge score must be an object.")
+    if any("itemId" not in item or "judgeId" not in item for item in scores):
+        raise ValueError("Each judge score needs itemId and judgeId.")
     if any(
         not isinstance(item.get("score"), (int, float))
         or isinstance(item.get("score"), bool)
@@ -313,7 +395,7 @@ def analyze_judge_trust(scores: list[dict[str, Any]]) -> dict[str, Any]:
     b_mean = sum(position_b) / len(position_b) if position_b else None
     position_delta = a_mean - b_mean if a_mean is not None and b_mean is not None else 0.0
     return {
-        "agreementScore": round(agreements / comparisons * 100) if comparisons else 100,
+        "agreementScore": _round_half_up(agreements / comparisons * 100) if comparisons else 100,
         "metric": "percent_agreement",
         "sampleCount": len(by_item),
         "runCount": len({entry.get("runId", "default") for entry in scores}),
@@ -328,8 +410,19 @@ def analyze_judge_trust(scores: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _validate_sources(sources: Any) -> list[dict[str, Any]]:
+    if not isinstance(sources, list):
+        raise ValueError("Suite sources must be a list.")
+    for source in sources:
+        if not isinstance(source, dict) or not isinstance(source.get("content", ""), str):
+            raise ValueError("Each source must be an object with string content.")
+    return sources
+
+
 def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
-    sources = suite.get("sources", [])
+    if not isinstance(suite, dict):
+        raise ValueError("Suite must be an object.")
+    sources = _validate_sources(suite.get("sources", []))
     outputs = suite.get("modelOutputs") or suite.get("answers")
     if outputs is None and isinstance(suite.get("answer"), str):
         outputs = [{"modelId": "answer", "label": "Answer", "answer": suite["answer"]}]
@@ -338,6 +431,8 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
 
     results = []
     for output in outputs:
+        if not isinstance(output, dict):
+            raise ValueError("Each model output must be an object.")
         answer = output.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise ValueError("Each model output must contain a non-empty answer.")
@@ -360,3 +455,57 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
     if isinstance(suite.get("judgeScores"), list) and suite["judgeScores"]:
         report["judgeTrust"] = analyze_judge_trust(suite["judgeScores"])
     return report
+
+
+def _escape(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _claim_rows(claims: list[dict[str, Any]]) -> str:
+    rows = []
+    for claim in claims:
+        evidence = claim.get("evidence") or []
+        passage = evidence[0].get("quotedPassage", "") if evidence else ""
+        rows.append(
+            "<tr>"
+            f"<td>{_escape(claim.get('verdict', ''))}</td>"
+            f"<td>{_escape(claim.get('claim', ''))}</td>"
+            f"<td>{_escape(passage)}</td>"
+            f"<td>{_escape(claim.get('rationale', ''))}</td>"
+            "</tr>"
+        )
+    return "".join(rows)
+
+
+def render_html_report(report: dict[str, Any], passed: bool, threshold: float) -> str:
+    """Render a standalone HTML report; every dynamic value is HTML-escaped."""
+    summary_rows = []
+    claim_sections = []
+    for answer in report["answers"]:
+        label = _escape(answer["label"])
+        summary_rows.append(
+            f"<tr><td>{label}</td><td>{_escape(answer['qualityScore'])}</td>"
+            f"<td>{len(answer['claims'])}</td></tr>"
+        )
+        claim_sections.append(
+            f"<h2>{label}</h2><table><thead><tr><th>Verdict</th><th>Claim</th>"
+            "<th>Matched passage</th><th>Rationale</th></tr></thead>"
+            f"<tbody>{_claim_rows(answer['claims'])}</tbody></table>"
+        )
+    title = _escape(report["title"])
+    state = "PASS" if passed else "FAIL"
+    raw_json = _escape(json.dumps(report, indent=2, ensure_ascii=False))
+    return (
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        f"<title>{title} evaluation</title>"
+        f"<body><main><h1>{title}</h1>"
+        f"<p>Status: <strong>{state}</strong></p>"
+        f"<p>Suite score: {_escape(report['score'])} / 100 (minimum {_escape(f'{threshold:g}')})</p>"
+        "<p><small>Verdicts come from a lexical and numeric matching heuristic. "
+        "They are not semantic entailment or an LLM judgment.</small></p>"
+        "<table><thead><tr><th>Answer</th><th>Score</th><th>Claims</th></tr></thead>"
+        f"<tbody>{''.join(summary_rows)}</tbody></table>"
+        f"{''.join(claim_sections)}"
+        f"<pre>{raw_json}</pre>"
+        "</main></body></html>"
+    )

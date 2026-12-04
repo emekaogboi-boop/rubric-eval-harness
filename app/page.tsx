@@ -307,7 +307,7 @@ export default function Home() {
         modelB: scoreB,
         agreement: null,
       });
-      setNotice(`${currentProvider.label} response evaluated. Evidence scores use the local matching heuristic.`);
+      setNotice(`${currentProvider.label} response evaluated. Scores come from a lexical/numeric matching heuristic, not semantic entailment.`);
       setApiKey("");
       setShowKeyDrawer(false);
     } catch (error) {
@@ -323,7 +323,7 @@ export default function Home() {
 
   function exportJson() {
     downloadFile(
-      "evalguard-report.json",
+      "rubriccheck-report.json",
       JSON.stringify({
         suite: suite.title,
         prompt,
@@ -340,12 +340,12 @@ export default function Home() {
     const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     })[character] ?? character);
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>EvalGuard report</title><style>body{font:15px system-ui;max-width:920px;margin:40px auto;padding:0 20px;color:#17221e}h1{font-size:28px}section{border:1px solid #dfe7e2;border-radius:12px;padding:20px;margin:16px 0}small{color:#64736c}.score{font-size:28px;font-weight:700;color:#116e51}li{margin:12px 0}blockquote{background:#f2f7f4;padding:12px;border-left:3px solid #3aa982}</style></head><body><h1>EvalGuard · ${escapeHtml(suite.title)}</h1><p>${escapeHtml(prompt)}</p><section><h2>Weighted evidence scores</h2><p>Model A <span class="score">${scoreA}</span> / 100 &nbsp; Model B <span class="score">${scoreB}</span> / 100</p><small>Local claim-to-source matching heuristic; not an LLM rubric judgment.</small></section><section><h2>Model A claims</h2><ul>${claimsA.map((claim) => `<li><b>${escapeHtml(verdictLabel[claim.verdict])}</b> — ${escapeHtml(claim.claim)}${claim.evidence[0] ? `<blockquote>${escapeHtml(claim.evidence[0].quotedPassage)}</blockquote>` : ""}</li>`).join("")}</ul></section><section><h2>Model B claims</h2><ul>${claimsB.map((claim) => `<li><b>${escapeHtml(verdictLabel[claim.verdict])}</b> — ${escapeHtml(claim.claim)}${claim.evidence[0] ? `<blockquote>${escapeHtml(claim.evidence[0].quotedPassage)}</blockquote>` : ""}</li>`).join("")}</ul></section><section><h2>Judge trust</h2><p>Not measured — no independent judge scores are attached to this run.</p></section></body></html>`;
-    downloadFile("evalguard-report.html", html, "text/html");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>RubricCheck report</title><style>body{font:15px system-ui;max-width:920px;margin:40px auto;padding:0 20px;color:#17221e}h1{font-size:28px}section{border:1px solid #dfe7e2;border-radius:12px;padding:20px;margin:16px 0}small{color:#64736c}.score{font-size:28px;font-weight:700;color:#116e51}li{margin:12px 0}blockquote{background:#f2f7f4;padding:12px;border-left:3px solid #3aa982}</style></head><body><h1>RubricCheck · ${escapeHtml(suite.title)}</h1><p>${escapeHtml(prompt)}</p><section><h2>Weighted evidence scores</h2><p>Model A <span class="score">${scoreA}</span> / 100 &nbsp; Model B <span class="score">${scoreB}</span> / 100</p><small>Lexical and numeric matching heuristic; not semantic entailment and not an LLM rubric judgment.</small></section><section><h2>Model A claims</h2><ul>${claimsA.map((claim) => `<li><b>${escapeHtml(verdictLabel[claim.verdict])}</b> — ${escapeHtml(claim.claim)}${claim.evidence[0] ? `<blockquote>${escapeHtml(claim.evidence[0].quotedPassage)}</blockquote>` : ""}</li>`).join("")}</ul></section><section><h2>Model B claims</h2><ul>${claimsB.map((claim) => `<li><b>${escapeHtml(verdictLabel[claim.verdict])}</b> — ${escapeHtml(claim.claim)}${claim.evidence[0] ? `<blockquote>${escapeHtml(claim.evidence[0].quotedPassage)}</blockquote>` : ""}</li>`).join("")}</ul></section><section><h2>Judge trust</h2><p>Not measured — no independent judge scores are attached to this run.</p></section></body></html>`;
+    downloadFile("rubriccheck-report.html", html, "text/html");
   }
 
   async function copyCiCommand() {
-    const command = "npx evalguard evaluate --suite " + suite.id + " --fail-on-unsupported";
+    const command = "python cli/evaluate.py --suite sample.json --min-score 85";
     try {
       await navigator.clipboard.writeText(command);
       setCopied(true);
@@ -369,9 +369,9 @@ export default function Home() {
   return (
     <main className="workspace">
       <header className="topbar">
-        <a className="brand" href="#" aria-label="EvalGuard home">
+        <a className="brand" href="#" aria-label="RubricCheck home">
           <span className="brand-mark"><ShieldCheck size={18} /></span>
-          <span>eval<span className="brand-accent">guard</span></span>
+          <span>rubric<span className="brand-accent">check</span></span>
           <span className="brand-version">WORKSPACE</span>
         </a>
         <div className="top-actions">
@@ -389,7 +389,7 @@ export default function Home() {
         <section className="hero">
           <div className="hero-copy">
             <div className="eyebrow"><span className="eyebrow-line" /> EVALUATION WORKSPACE <span className="eyebrow-dot">·</span> v0.1</div>
-            <h1>Evaluate the answer.<br /><span>Validate the judge.</span> Verify the evidence.</h1>
+            <h1>Evaluate the answer.<br /><span>Check the judge.</span> Trace the evidence.</h1>
             <p>Test model outputs against your rubric, then trace every claim back to its source.</p>
           </div>
           <div className="hero-aside">
@@ -514,7 +514,7 @@ export default function Home() {
           <div className="section-title">
             <div><span className="section-kicker">03 / CLAIMGUARD + EVIDENCETRACE</span><h2>Compare answers. Follow the evidence.</h2></div>
             <div className="compare-tools">
-              <span className="heuristic-note"><CircleHelp size={13} /> Local evidence heuristic</span>
+              <span className="heuristic-note"><CircleHelp size={13} /> Lexical/numeric heuristic, not semantic entailment</span>
               <button type="button" className="button button-primary run-button" disabled={busy} onClick={runLiveEvaluation}>
                 {busy ? <Activity size={15} className="spin" /> : <FlaskConical size={15} />}
                 {busy ? "Evaluating…" : "Run live evaluation"}
@@ -534,7 +534,7 @@ export default function Home() {
                   <span className={`score-grade ${modelData.score >= 75 ? "grade-good" : "grade-low"}`}>{verdictFromQuality(modelData.score, rubric)}</span>
                 </div>
                 <div className="score-track"><span style={{ width: `${modelData.score}%` }} /></div>
-                <p className="score-caveat">Weighted by rubric total · local claim matching</p>
+                <p className="score-caveat">Weighted by rubric total · lexical/numeric claim matching</p>
                 <div className="answer-preview"><span className="subsection-label">OUTPUT</span><p>{modelData.answer || <i>No output provided.</i>}</p></div>
                 <div className="claims-area"><div className="subsection-heading"><span className="subsection-label">CLAIM CHECKS</span><span className="claim-count">{modelData.claims.length} analyzed</span></div><ClaimList claims={modelData.claims} /></div>
               </article>
@@ -593,13 +593,13 @@ export default function Home() {
           </div>
           <div className="ci-card">
             <div className="ci-icon"><Code2 size={17} /></div>
-            <div className="ci-copy"><strong>Ship the check with your code.</strong><span>Run the same suite in CI before a response reaches production.</span></div>
-            <code>npx evalguard evaluate --suite {suite.id} --fail-on-unsupported</code>
+            <div className="ci-copy"><strong>Ship the check with your code.</strong><span>Run a suite file through EvalGuard CI before a response reaches production.</span></div>
+            <code>python cli/evaluate.py --suite sample.json --min-score 85</code>
             <button type="button" className="button button-light compact" onClick={copyCiCommand}>{copied ? <Check size={14} /> : <Clipboard size={14} />}{copied ? "Copied" : "Copy command"}</button>
           </div>
         </section>
 
-        <footer className="workspace-footer"><span><span className="footer-mark">E</span> EvalGuard <span className="footer-divider">/</span> Evaluation harness</span><span><LockKeyhole size={12} /> BYOK keys are session-only and never stored in browser history.</span></footer>
+        <footer className="workspace-footer"><span><span className="footer-mark">R</span> RubricCheck <span className="footer-divider">/</span> Evaluation harness</span><span><LockKeyhole size={12} /> BYOK keys are session-only and never stored in browser history.</span></footer>
       </div>
 
       {showKeyDrawer && (

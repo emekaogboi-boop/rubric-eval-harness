@@ -1,9 +1,11 @@
-"""Run an offline evaluation suite and write JSON and HTML reports."""
+"""EvalGuard CI: run an offline RubricCheck suite and write JSON and HTML reports.
+
+Exit codes: 0 passed, 1 score below --min-score, 2 invalid input, 3 report write failure.
+"""
 
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import sys
 from pathlib import Path
@@ -11,36 +13,30 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.evaluator import evaluate_suite
+from engine.evaluator import evaluate_suite, render_html_report
+
+EXIT_PASSED = 0
+EXIT_BELOW_THRESHOLD = 1
+EXIT_INVALID_INPUT = 2
+EXIT_WRITE_FAILED = 3
 
 
-def _html_report(report: dict[str, Any], passed: bool, threshold: float) -> str:
-    rows = []
-    for answer in report["answers"]:
-        rows.append(
-            "<tr>"
-            f"<td>{html.escape(str(answer['label']))}</td>"
-            f"<td>{answer['qualityScore']}</td>"
-            f"<td>{len(answer['claims'])}</td>"
-            "</tr>"
-        )
-    state = "PASS" if passed else "FAIL"
-    return (
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
-        f"<title>{html.escape(str(report['title']))} evaluation</title>"
-        "<body><main>"
-        f"<h1>{html.escape(str(report['title']))}</h1>"
-        f"<p>Status: <strong>{state}</strong></p>"
-        f"<p>Suite score: {report['score']} / 100 (minimum {threshold:g})</p>"
-        "<table><thead><tr><th>Answer</th><th>Score</th><th>Claims</th></tr></thead>"
-        f"<tbody>{''.join(rows)}</tbody></table>"
-        f"<pre>{html.escape(json.dumps(report, indent=2, ensure_ascii=False))}</pre>"
-        "</main></body></html>"
-    )
+def _load_suite(path: Path) -> dict[str, Any]:
+    try:
+        suite = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(f"could not read suite file: {error.strerror or error}") from error
+    except UnicodeDecodeError as error:
+        raise ValueError("suite file is not valid UTF-8") from error
+    except (json.JSONDecodeError, RecursionError) as error:
+        raise ValueError(f"suite file is not valid JSON: {error}") from error
+    if not isinstance(suite, dict):
+        raise ValueError("suite JSON root must be an object")
+    return suite
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--suite", required=True, type=Path, help="Suite JSON file")
     parser.add_argument("--min-score", type=float, default=85, help="Minimum passing score (0-100)")
     parser.add_argument("--json-report", type=Path, default=Path("evaluation-report.json"))
@@ -50,27 +46,26 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--min-score must be between 0 and 100")
 
     try:
-        suite = json.loads(args.suite.read_text(encoding="utf-8"))
-        if not isinstance(suite, dict):
-            raise ValueError("Suite JSON root must be an object.")
-        report = evaluate_suite(suite)
-    except (OSError, json.JSONDecodeError, ValueError) as error:
+        report = evaluate_suite(_load_suite(args.suite))
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
         print(f"evaluation failed: {error}", file=sys.stderr)
-        return 2
+        return EXIT_INVALID_INPUT
 
     report["minScore"] = args.min_score
     report["passed"] = report["score"] >= args.min_score
     try:
-        args.json_report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        args.json_report.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         args.html_report.write_text(
-            _html_report(report, report["passed"], args.min_score), encoding="utf-8"
+            render_html_report(report, report["passed"], args.min_score), encoding="utf-8"
         )
     except OSError as error:
-        print(f"could not write report: {error}", file=sys.stderr)
-        return 2
+        print(f"could not write report: {error.strerror or error}", file=sys.stderr)
+        return EXIT_WRITE_FAILED
 
-    print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 0 if report["passed"] else 1
+    print(json.dumps(report, indent=2))
+    return EXIT_PASSED if report["passed"] else EXIT_BELOW_THRESHOLD
 
 
 if __name__ == "__main__":

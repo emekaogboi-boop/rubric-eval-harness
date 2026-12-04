@@ -160,10 +160,10 @@ export function lintRubric(rubric: EvaluationRubric): RubricDoctorReport {
     }
   }
 
+  const declaredWeight = rubric.totalWeight ?? undefined;
   if (
     invalidWeightIds.length ||
-    (rubric.totalWeight !== undefined &&
-      Math.abs(totalWeight - rubric.totalWeight) > 1e-9)
+    (declaredWeight !== undefined && Math.abs(totalWeight - declaredWeight) > 1e-9)
   ) {
     const ids = [...new Set(invalidWeightIds)];
     warnings.push(
@@ -171,13 +171,13 @@ export function lintRubric(rubric: EvaluationRubric): RubricDoctorReport {
         "weight-mismatch",
         "weight_mismatch",
         "high",
-        rubric.totalWeight === undefined
+        declaredWeight === undefined
           ? "Criterion weights must be unique, finite, positive values."
-          : `Criterion weights total ${totalWeight}, but the rubric declares ${rubric.totalWeight}.`,
+          : `Criterion weights total ${totalWeight}, but the rubric declares ${declaredWeight}.`,
         ids,
-        rubric.totalWeight === undefined
+        declaredWeight === undefined
           ? "Give every criterion a unique ID and a finite positive weight."
-          : `Adjust the criterion weights so they sum to ${rubric.totalWeight}.`,
+          : `Adjust the criterion weights so they sum to ${declaredWeight}.`,
       ),
     );
   }
@@ -265,12 +265,12 @@ function matchClaim(
   if (numericConflict || contradiction) {
     verdict = "contradicted";
     rationale = numericConflict
-      ? "The relevant source passage contains different numeric values."
-      : "The relevant source passage states the opposite polarity or outcome.";
+      ? "Heuristic flag: a number in the claim does not appear in the best-matching passage."
+      : "Heuristic flag: negation or an opposing term differs from the best-matching passage.";
     relation = "contradicts";
   } else if (best.overlapRatio >= 0.5) {
     verdict = "supported";
-    rationale = "The claim's key terms match the quoted source passage.";
+    rationale = "Most key terms in the claim also appear in the quoted passage (lexical match).";
     relation = "supports";
   } else {
     verdict = "unsupported";
@@ -282,7 +282,7 @@ function matchClaim(
     claimId,
     claim,
     verdict,
-    confidence: Math.min(0.99, Math.max(0.5, best.overlapRatio)),
+    matchScore: Math.min(0.99, Math.max(0.5, best.overlapRatio)),
     rationale,
     evidence: [
       {

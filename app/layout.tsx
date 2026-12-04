@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "EvalGuard — Evaluation Workspace",
-  description: "Evaluate model answers, validate rubrics, and trace claims to evidence.",
+  title: "RubricCheck — Evaluation Workspace",
+  description: "Evaluate model answers, lint rubrics, and compare claims against supplied sources with a lexical/numeric heuristic.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

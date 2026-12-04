@@ -4,6 +4,7 @@ from .evaluator import (
     evaluate_answer,
     evaluate_suite,
     lint_rubric,
+    render_html_report,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "evaluate_answer",
     "evaluate_suite",
     "lint_rubric",
+    "render_html_report",
 ]

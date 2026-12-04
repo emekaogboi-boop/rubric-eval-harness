@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python tests and benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Node 22.18+ strips TypeScript types, which the benchmark parity check relies on.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Unit tests
+        run: python -m unittest -v
+      - name: Benchmark and TypeScript parity
+        run: python benchmarks/run_benchmark.py
+      - name: CLI smoke test
+        run: python cli/evaluate.py --suite sample.json --min-score 85 --json-report "$RUNNER_TEMP/report.json" --html-report "$RUNNER_TEMP/report.html" > /dev/null
+
+  web:
+    name: Lint and production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build

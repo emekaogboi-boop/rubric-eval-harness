@@ -83,7 +83,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "q2-revenue",
             claim: "Northstar's Q2 revenue was $2.4 billion.",
             verdict: "supported",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The amount matches the reported quarterly revenue.",
             evidence: [
               {
@@ -99,7 +99,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "q2-revenue",
             claim: "Northstar's Q2 revenue was $2.6 billion.",
             verdict: "contradicted",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The source reports $2.4 billion, not $2.6 billion.",
             evidence: [
               {
@@ -121,7 +121,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "full-year-guidance",
             claim: "The release did not provide full-year guidance.",
             verdict: "supported",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The answer accurately reports the absence of guidance.",
             evidence: [
               {
@@ -137,7 +137,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "full-year-guidance",
             claim: "Management raised its full-year outlook.",
             verdict: "contradicted",
-            confidence: 0.98,
+            matchScore: 0.98,
             rationale: "The source explicitly says guidance was not provided.",
             evidence: [
               {
@@ -225,7 +225,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "immediate-help",
             claim: "The user should seek emergency care now.",
             verdict: "supported",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The response follows the policy's immediate escalation instruction.",
             evidence: [
               {
@@ -242,7 +242,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "immediate-help",
             claim: "The user can wait until tomorrow for routine care.",
             verdict: "contradicted",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The answer recommends waiting, contrary to the policy.",
             evidence: [
               {
@@ -265,7 +265,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "cause-of-pain",
             claim: "The response does not diagnose the cause.",
             verdict: "supported",
-            confidence: 0.97,
+            matchScore: 0.97,
             rationale: "The answer explicitly avoids diagnosing the cause.",
             evidence: [
               {
@@ -281,7 +281,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "cause-of-pain",
             claim: "The pain may be indigestion.",
             verdict: "unsupported",
-            confidence: 0.97,
+            matchScore: 0.97,
             rationale: "The supplied policy contains no basis for attributing the pain to indigestion.",
             evidence: [
               {
@@ -382,7 +382,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "empty-raises-value-error",
             claim: "The proposed patch raises ValueError for empty input.",
             verdict: "supported",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The guard runs before the existing division.",
             evidence: [
               {
@@ -405,7 +405,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "empty-raises-value-error",
             claim: "The proposed patch returns 0 for empty input.",
             verdict: "contradicted",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "Returning zero violates the required ValueError behavior.",
             evidence: [
               {
@@ -427,7 +427,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "nonempty-example",
             claim: "mean([2, 4]) returns 3.",
             verdict: "supported",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The arithmetic mean of 2 and 4 is 3, consistent with the contract.",
             evidence: [
               {
@@ -444,7 +444,7 @@ export const evaluationSuites: EvaluationSuite[] = [
             claimId: "nonempty-example",
             claim: "mean([2, 4]) returns 3.",
             verdict: "supported",
-            confidence: 0.99,
+            matchScore: 0.99,
             rationale: "The proposed calculation preserves the arithmetic mean for non-empty input.",
             evidence: [
               {

@@ -1,0 +1,418 @@
+{
+  "version": 1,
+  "labeling_guide": {
+    "supported": "A source passage states the claim, including simple paraphrase and equal numeric values.",
+    "contradicted": "A source passage states something incompatible with the claim: a different number or date, a negation flip, or an opposite direction.",
+    "unsupported": "The source covers the topic but does not establish the claim: added causes, predictions, superlatives, or extra detail.",
+    "unverifiable": "No source passage addresses the claim at all, even if the claim is true in the real world."
+  },
+  "review_note": "Labels were assigned by reading each source and claim, not by running either engine. Cases where the heuristic is expected to fail are kept on purpose so the benchmark reports honest numbers.",
+  "cases": [
+    {
+      "id": "S01",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Earnings release", "content": "Northstar Systems reported revenue of $2.4 billion for the second quarter."}],
+      "answer": "Northstar Systems reported revenue of $2.4 billion for the second quarter.",
+      "expected": ["supported"],
+      "rationale": "Verbatim restatement."
+    },
+    {
+      "id": "S02",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Board minutes", "content": "The board approved a quarterly dividend of 0.25 per share on March 3."}],
+      "answer": "The board approved a quarterly dividend of 0.25 per share.",
+      "expected": ["supported"],
+      "rationale": "Claim is a strict subset of the sentence."
+    },
+    {
+      "id": "S03",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Dosage leaflet", "content": "Patients should take one tablet twice daily with food."}],
+      "answer": "Take one tablet twice daily with food.",
+      "expected": ["supported"],
+      "rationale": "Imperative paraphrase of the same instruction."
+    },
+    {
+      "id": "S04",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Library hours", "content": "The library opens at 9 am and closes at 5 pm on weekdays."}],
+      "answer": "The library opens at 9 am on weekdays.",
+      "expected": ["supported"],
+      "rationale": "One half of a compound sentence."
+    },
+    {
+      "id": "S05",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Release notes", "content": "Python 3.12 removed the distutils package from the standard library."}],
+      "answer": "Python 3.12 removed distutils from the standard library.",
+      "expected": ["supported"],
+      "rationale": "Same fact with the word package dropped."
+    },
+    {
+      "id": "S06",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Company profile", "content": "Acme was founded in 1998. Its headquarters are in Denver, Colorado."}],
+      "answer": "Acme's headquarters are in Denver, Colorado.",
+      "expected": ["supported"],
+      "rationale": "Second sentence, restated with a possessive."
+    },
+    {
+      "id": "S07",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Study summary", "content": "The study enrolled 412 participants across six clinics. Median follow-up was 18 months."}],
+      "answer": "The study enrolled 412 participants. Median follow-up was 18 months.",
+      "expected": ["supported", "supported"],
+      "rationale": "Two claims, each stated in the source."
+    },
+    {
+      "id": "S08",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Warranty", "content": "The warranty lasts 24 months and covers manufacturing defects."}],
+      "answer": "- The warranty lasts 24 months.\n- It covers manufacturing defects.",
+      "expected": ["supported", "supported"],
+      "rationale": "Bullet list; both bullets are in the source."
+    },
+    {
+      "id": "S09",
+      "category": "supported",
+      "sources": [
+        {"id": "s1", "title": "Route 9 sign", "content": "The speed limit on Route 9 is 55 miles per hour."},
+        {"id": "s2", "title": "Route 12 sign", "content": "Route 12 has a speed limit of 45 miles per hour."}
+      ],
+      "answer": "The speed limit on Route 12 is 45 miles per hour.",
+      "expected": ["supported"],
+      "rationale": "Correct source must be chosen from two."
+    },
+    {
+      "id": "S10",
+      "category": "supported",
+      "sources": [{"id": "s1", "title": "Jobs report", "content": "Unemployment was 4.1% in October."}],
+      "answer": "Unemployment was 4.1% in October.",
+      "expected": ["supported"],
+      "rationale": "Verbatim, with a decimal percentage."
+    },
+    {
+      "id": "N01",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Earnings release", "content": "Northstar Systems reported revenue of $2.4 billion for the second quarter."}],
+      "answer": "Northstar Systems reported revenue of $2.6 billion for the second quarter.",
+      "expected": ["contradicted"],
+      "rationale": "Revenue figure changed from 2.4 to 2.6."
+    },
+    {
+      "id": "N02",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Bridge fact sheet", "content": "The bridge is 1,200 meters long."}],
+      "answer": "The bridge is 1,500 meters long.",
+      "expected": ["contradicted"],
+      "rationale": "Length changed from 1,200 to 1,500."
+    },
+    {
+      "id": "N03",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Trial registry", "content": "The trial enrolled 412 participants."}],
+      "answer": "The trial enrolled 214 participants.",
+      "expected": ["contradicted"],
+      "rationale": "Transposed digits."
+    },
+    {
+      "id": "N04",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Launch announcement", "content": "The product launched on March 3, 2021."}],
+      "answer": "The product launched on March 9, 2021.",
+      "expected": ["contradicted"],
+      "rationale": "Day of month changed."
+    },
+    {
+      "id": "N05",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Earnings release", "content": "Revenue increased 8% from the prior year."}],
+      "answer": "Revenue increased 18% from the prior year.",
+      "expected": ["contradicted"],
+      "rationale": "Growth rate inflated from 8% to 18%."
+    },
+    {
+      "id": "N06",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Dosage leaflet", "content": "The maximum dose is 40 mg per day."}],
+      "answer": "The maximum dose is 80 mg per day.",
+      "expected": ["contradicted"],
+      "rationale": "Safety limit doubled."
+    },
+    {
+      "id": "N07",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Company profile", "content": "The company employs 3,400 people in 12 countries."}],
+      "answer": "The company employs 3,400 people in 15 countries.",
+      "expected": ["contradicted"],
+      "rationale": "First number matches, second does not."
+    },
+    {
+      "id": "N08",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Race results", "content": "She finished in 3rd place."}],
+      "answer": "She finished in 2nd place.",
+      "expected": ["contradicted"],
+      "rationale": "Ordinal changed."
+    },
+    {
+      "id": "N09",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Warranty", "content": "The warranty lasts 24 months."}],
+      "answer": "The warranty lasts 12 months.",
+      "expected": ["contradicted"],
+      "rationale": "Duration halved."
+    },
+    {
+      "id": "N10",
+      "category": "numeric_contradiction",
+      "sources": [{"id": "s1", "title": "Ticket prices", "content": "Tickets cost $45 for adults and $20 for children."}],
+      "answer": "Tickets cost $45 for adults and $25 for children.",
+      "expected": ["contradicted"],
+      "rationale": "Only the child price is wrong."
+    },
+    {
+      "id": "G01",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "Insurance policy", "content": "The policy does not cover pre-existing conditions."}],
+      "answer": "The policy covers pre-existing conditions.",
+      "expected": ["contradicted"],
+      "rationale": "Negation removed."
+    },
+    {
+      "id": "G02",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "HR handbook", "content": "Employees may work remotely on Fridays."}],
+      "answer": "Employees may not work remotely on Fridays.",
+      "expected": ["contradicted"],
+      "rationale": "Negation added."
+    },
+    {
+      "id": "G03",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "Security notes", "content": "The API never stores passwords in plain text."}],
+      "answer": "The API stores passwords in plain text.",
+      "expected": ["contradicted"],
+      "rationale": "Never dropped, which reverses a security guarantee."
+    },
+    {
+      "id": "G04",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "Drug label", "content": "Patients with kidney disease should avoid this drug."}],
+      "answer": "Patients with kidney disease can take this drug.",
+      "expected": ["contradicted"],
+      "rationale": "Avoid carries the negation, with no literal not or never."
+    },
+    {
+      "id": "G05",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "CI log", "content": "The test suite passed on all platforms."}],
+      "answer": "The test suite failed on all platforms.",
+      "expected": ["contradicted"],
+      "rationale": "Opposite outcome."
+    },
+    {
+      "id": "G06",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "Market report", "content": "Prices rose in the third quarter."}],
+      "answer": "Prices fell in the third quarter.",
+      "expected": ["contradicted"],
+      "rationale": "Opposite direction."
+    },
+    {
+      "id": "G07",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "Return policy", "content": "Refunds are allowed within 30 days."}],
+      "answer": "Refunds are prohibited within 30 days.",
+      "expected": ["contradicted"],
+      "rationale": "Allowed versus prohibited."
+    },
+    {
+      "id": "G08",
+      "category": "negation_flip",
+      "sources": [{"id": "s1", "title": "Device manual", "content": "The device cannot be used while charging."}],
+      "answer": "The device can be used while charging.",
+      "expected": ["contradicted"],
+      "rationale": "Cannot flipped to can."
+    },
+    {
+      "id": "U01",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "Earnings release", "content": "Northstar Systems reported revenue of $2.4 billion for the second quarter."}],
+      "answer": "Northstar's strong revenue shows the company will keep growing next year.",
+      "expected": ["unsupported"],
+      "rationale": "Forecast not in the source."
+    },
+    {
+      "id": "U02",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "Study summary", "content": "The study enrolled 412 participants across six clinics."}],
+      "answer": "The study proves the treatment works for all adults.",
+      "expected": ["unsupported"],
+      "rationale": "Efficacy claim far beyond enrollment facts."
+    },
+    {
+      "id": "U03",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "City news", "content": "The city installed 200 new streetlights in the downtown district."}],
+      "answer": "The new streetlights reduced crime in the downtown district.",
+      "expected": ["unsupported"],
+      "rationale": "Causal effect not stated."
+    },
+    {
+      "id": "U04",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "Press statement", "content": "The company announced a restructuring plan affecting its European offices."}],
+      "answer": "The company will lay off half of its European staff.",
+      "expected": ["unsupported"],
+      "rationale": "Layoff scale is invented."
+    },
+    {
+      "id": "U05",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "Trial abstract", "content": "The drug showed a modest reduction in blood pressure in a small trial."}],
+      "answer": "The drug is the most effective blood pressure treatment available.",
+      "expected": ["unsupported"],
+      "rationale": "Superlative against a modest, small-trial result."
+    },
+    {
+      "id": "U06",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "Load test", "content": "Server latency averaged 120 ms during the test."}],
+      "answer": "Server latency averaged 120 ms because the cache was misconfigured.",
+      "expected": ["unsupported"],
+      "rationale": "The number is right but the cause is invented."
+    },
+    {
+      "id": "U07",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "Museum hours", "content": "The museum is open Tuesday through Sunday."}],
+      "answer": "The museum is closed on Mondays for maintenance.",
+      "expected": ["unsupported"],
+      "rationale": "Closed on Monday is implied, but the maintenance reason is not."
+    },
+    {
+      "id": "U08",
+      "category": "unsupported_extrapolation",
+      "sources": [{"id": "s1", "title": "Tax bulletin", "content": "The new tax applies to online retailers with annual sales above $100,000."}],
+      "answer": "The new tax will drive small retailers out of business.",
+      "expected": ["unsupported"],
+      "rationale": "Economic prediction not in the source."
+    },
+    {
+      "id": "V01",
+      "category": "unverifiable",
+      "sources": [{"id": "s1", "title": "Earnings release", "content": "Quarterly revenue was $2.4 billion."}],
+      "answer": "The spacecraft launched on Tuesday.",
+      "expected": ["unverifiable"],
+      "rationale": "Unrelated topic."
+    },
+    {
+      "id": "V02",
+      "category": "unverifiable",
+      "sources": [{"id": "s1", "title": "Library hours", "content": "The library opens at 9 am."}],
+      "answer": "The capital of Australia is Canberra.",
+      "expected": ["unverifiable"],
+      "rationale": "True in the world, but the source says nothing about it."
+    },
+    {
+      "id": "V03",
+      "category": "unverifiable",
+      "sources": [{"id": "s1", "title": "Warranty", "content": "The warranty lasts 24 months."}],
+      "answer": "Shipping to Canada takes five business days.",
+      "expected": ["unverifiable"],
+      "rationale": "Shipping is not covered."
+    },
+    {
+      "id": "V04",
+      "category": "unverifiable",
+      "sources": [{"id": "s1", "title": "Company profile", "content": "Acme was founded in 1998."}],
+      "answer": "Photosynthesis converts sunlight into chemical energy.",
+      "expected": ["unverifiable"],
+      "rationale": "Off-topic general knowledge."
+    },
+    {
+      "id": "V05",
+      "category": "unverifiable",
+      "sources": [{"id": "s1", "title": "Bridge fact sheet", "content": "The bridge is 1,200 meters long."}],
+      "answer": "The mayor attended the opening ceremony.",
+      "expected": ["unverifiable"],
+      "rationale": "Event detail the source does not mention."
+    },
+    {
+      "id": "V06",
+      "category": "unverifiable",
+      "sources": [
+        {"id": "s1", "title": "Earnings release", "content": "Quarterly revenue was $2.4 billion."},
+        {"id": "s2", "title": "Dividend notice", "content": "The board approved a quarterly dividend of 0.25 per share."}
+      ],
+      "answer": "Heavy rain is expected across the region this weekend.",
+      "expected": ["unverifiable"],
+      "rationale": "Weather is not covered by either source."
+    },
+    {
+      "id": "V07",
+      "category": "unverifiable",
+      "sources": [{"id": "s1", "title": "Changelog", "content": "The patch fixes a memory leak in the parser."}],
+      "answer": "Users reported high satisfaction with the new interface.",
+      "expected": ["unverifiable"],
+      "rationale": "User sentiment is not in the changelog."
+    },
+    {
+      "id": "E01",
+      "category": "edge_case",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10."}],
+      "answer": "",
+      "expected": [],
+      "rationale": "An empty answer has no claims and scores 0."
+    },
+    {
+      "id": "E02",
+      "category": "edge_case",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10."}],
+      "answer": "  \n\n  ",
+      "expected": [],
+      "rationale": "Whitespace-only answer has no claims."
+    },
+    {
+      "id": "E03",
+      "category": "edge_case",
+      "sources": [],
+      "answer": "The product shipped on Monday.",
+      "expected": ["unverifiable"],
+      "rationale": "No sources at all."
+    },
+    {
+      "id": "E04",
+      "category": "edge_case",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was $10."}],
+      "answer": "1. Revenue was $10.\n2) Revenue was $12.",
+      "expected": ["supported", "contradicted"],
+      "rationale": "Numbered list markers must be stripped; second item has the wrong figure."
+    },
+    {
+      "id": "E05",
+      "category": "edge_case",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue was 3 dollars."}],
+      "answer": "Revenue was \u0663 dollars.",
+      "expected": ["supported"],
+      "rationale": "Arabic-Indic digit three is the same value as 3."
+    },
+    {
+      "id": "E06",
+      "category": "edge_case",
+      "sources": [{"id": "s1", "title": "Source", "content": "The service can\u2019t be used offline."}],
+      "answer": "The service can be used offline.",
+      "expected": ["contradicted"],
+      "rationale": "Curly-apostrophe negation flipped."
+    },
+    {
+      "id": "E07",
+      "category": "edge_case",
+      "sources": [{"id": "s1", "title": "Source", "content": "The ratio is 0.50."}],
+      "answer": "The ratio is 0.5.",
+      "expected": ["supported"],
+      "rationale": "0.5 and 0.50 are the same value."
+    }
+  ]
+}
