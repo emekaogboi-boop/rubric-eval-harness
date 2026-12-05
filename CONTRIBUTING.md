@@ -12,11 +12,12 @@ npm install
 
 ## Checks to run before you push
 
-These are the same four checks CI runs:
+These are the same five checks CI runs:
 
 ```bash
 python -m unittest
 python benchmarks/run_benchmark.py
+npm test
 npm run lint
 npm run build
 ```

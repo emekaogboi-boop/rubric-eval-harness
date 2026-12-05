@@ -137,17 +137,69 @@ export type JudgeAgreementMetric =
   | "cohens_kappa"
   | "krippendorffs_alpha";
 
+export interface MetricAvailability {
+  available: boolean;
+  /** Why the metric could not be computed. Null when it is available. */
+  reason: string | null;
+}
+
+export interface PositionTrial {
+  itemId: string;
+  judgeId: string;
+  runId: string;
+  scoreA: number;
+  scoreB: number;
+  /** scoreA - scoreB for the same item, judge, and run. */
+  delta: number;
+}
+
+export interface PositionBiasTrials {
+  /** Number of complete item/judge/run pairs scored in both position A and position B. */
+  sampleSize: number;
+  /** Position-tagged scores with no counterpart in the other position. They are excluded. */
+  unpairedCount: number;
+  trials: PositionTrial[];
+  /** Mean of the paired deltas (A minus B). Null without any complete pair. */
+  meanDelta: number | null;
+  /** Sample standard deviation of the paired deltas. Null with fewer than 2 pairs. */
+  standardDeviation: number | null;
+  /** 95% t-interval for the mean delta. Null with fewer than 5 pairs. */
+  confidenceInterval: { level: number; lower: number; upper: number } | null;
+  /** True when the interval excludes 0. Null (never true) when fewer than 5 pairs exist. */
+  significant: boolean | null;
+}
+
 export interface JudgeTrust {
-  agreementScore: number;
+  /** Exact-agreement percentage from 0 to 100. Null with fewer than 2 valid paired comparisons. */
+  agreementScore: number | null;
+  /** What agreementScore measures. */
   metric: JudgeAgreementMetric;
-  sampleCount: number;
+  /** Item/run/position cells that contributed at least one judge pair. */
+  sampleSize: number;
+  /** Valid judge-versus-judge comparisons on the same item, run, and position. */
+  comparisonsCount: number;
+  /** Comparisons whose scores differ exactly. */
+  disagreementsCount: number;
+  /** Percentage of comparisons within `tolerance` points. Null with fewer than 2 comparisons. */
+  toleranceAgreement: number | null;
+  /** Largest score gap counted as agreement. */
+  tolerance: number;
+  /** Linearly weighted Cohen's kappa. Null unless its sample assumptions hold. */
+  weightedKappa: number | null;
+  scoreRange: { min: number; max: number };
   runCount: number;
   judgeIds: string[];
-  disagreementCount: number;
   calculatedAt: string;
-  scoreVariance?: number;
-  positionBiasDetected?: boolean;
-  positionScoreDelta?: number;
+  /** Mean within-cell score variance. Null when no cell has two judges. */
+  scoreVariance: number | null;
+  metricAvailability: {
+    exactAgreement: MetricAvailability;
+    toleranceAgreement: MetricAvailability;
+    weightedKappa: MetricAvailability;
+    positionBias: MetricAvailability;
+  };
+  positionBias: PositionBiasTrials;
+  limitations: string[];
 }
 
 export type CriterionStatus =

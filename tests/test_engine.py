@@ -9,6 +9,7 @@ from benchmarks.run_benchmark import (
     TypeScriptUnavailable,
     build_payload,
     compare_engines,
+    compute_criterion_stats,
     compute_metrics,
     load_cases,
     run_python,
@@ -377,21 +378,161 @@ class RubricScoringTests(unittest.TestCase):
                 evaluate_suite({**base, "rubric": rubric})
 
 
+def _judge(judge, item, score, **extra):
+    return {"judgeId": judge, "itemId": item, "score": score, **extra}
+
+
 class JudgeTrustTests(unittest.TestCase):
-    def test_reports_agreement_variance_and_position_bias(self):
+    def test_fewer_than_two_comparisons_never_reports_agreement(self):
+        cases = {
+            "one judge": [_judge("j1", "x", 80)],
+            "one agreeing pair": [_judge("j1", "x", 80), _judge("j2", "x", 80)],
+            "judges never overlap": [_judge("j1", "x", 80), _judge("j2", "y", 80)],
+        }
+        for name, scores in cases.items():
+            with self.subTest(name):
+                trust = analyze_judge_trust(scores)
+                self.assertIsNone(trust["agreementScore"])
+                self.assertIsNone(trust["toleranceAgreement"])
+                self.assertFalse(trust["metricAvailability"]["exactAgreement"]["available"])
+                self.assertIn("at least 2", trust["metricAvailability"]["exactAgreement"]["reason"])
+
+    def test_reports_counts_exact_and_tolerance_agreement(self):
         trust = analyze_judge_trust(
             [
-                {"judgeId": "j1", "itemId": "x", "score": 90, "position": "A", "runId": "r1"},
-                {"judgeId": "j2", "itemId": "x", "score": 80, "position": "B", "runId": "r1"},
-                {"judgeId": "j1", "itemId": "y", "score": 90, "position": "A", "runId": "r2"},
-                {"judgeId": "j2", "itemId": "y", "score": 80, "position": "B", "runId": "r2"},
+                _judge("j1", "x", 80), _judge("j2", "x", 80),
+                _judge("j1", "y", 60), _judge("j2", "y", 63),
+                _judge("j1", "z", 90), _judge("j2", "z", 40),
+            ]
+        )  # fmt: skip
+        self.assertEqual(trust["comparisonsCount"], 3)
+        self.assertEqual(trust["sampleSize"], 3)
+        self.assertEqual(trust["disagreementsCount"], 2)
+        self.assertEqual(trust["agreementScore"], 33)
+        self.assertEqual(trust["tolerance"], 5)
+        self.assertEqual(trust["toleranceAgreement"], 67)
+        self.assertTrue(trust["limitations"])
+
+    def test_only_compares_judges_on_the_same_item_run_and_position(self):
+        trust = analyze_judge_trust(
+            [
+                _judge("j1", "x", 70, runId="r1"), _judge("j2", "x", 70, runId="r2"),
+                _judge("j1", "y", 70, position="A"), _judge("j2", "y", 70, position="B"),
+            ]
+        )  # fmt: skip
+        self.assertEqual(trust["comparisonsCount"], 0)
+        self.assertIsNone(trust["agreementScore"])
+
+    def test_weighted_kappa_matches_hand_computed_value(self):
+        first = [1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 2, 3]
+        second = [1, 2, 3, 4, 5, 2, 3, 3, 5, 5, 2, 4]
+        scores = [
+            _judge(judge, f"i{index}", value)
+            for index, pair in enumerate(zip(first, second))
+            for judge, value in zip(("j1", "j2"), pair)
+        ]
+        trust = analyze_judge_trust(scores, {"scoreRange": {"min": 1, "max": 5}})
+        self.assertEqual(trust["weightedKappa"], 0.7778)
+        self.assertTrue(trust["metricAvailability"]["weightedKappa"]["available"])
+
+    def test_weighted_kappa_requires_its_sample_assumptions(self):
+        def pairs(count, first=lambda i: 1 + i % 5, second=lambda i: 1 + (i + 1) % 5, judges=("j1", "j2")):
+            return [
+                _judge(judge, f"i{i}", fn(i))
+                for i in range(count)
+                for judge, fn in zip(judges, (first, second))
+            ]
+
+        cases = {
+            "too few pairs": (pairs(9), "at least 10"),
+            "constant ratings": (pairs(10, lambda i: 3, lambda i: 3), "chance disagreement"),
+            "fractional scores": (pairs(10, second=lambda i: 1.5), "whole-number"),
+            "three judges": (pairs(10) + [_judge("j3", "i0", 2)], "exactly 2 judges"),
+        }
+        for name, (scores, reason) in cases.items():
+            with self.subTest(name):
+                trust = analyze_judge_trust(scores)
+                self.assertIsNone(trust["weightedKappa"])
+                self.assertIn(reason, trust["metricAvailability"]["weightedKappa"]["reason"])
+
+    def test_position_bias_reports_interval_only_with_five_pairs(self):
+        def trials(deltas):
+            scores = []
+            for index, delta in enumerate(deltas):
+                scores.append(_judge("j1", f"i{index}", 60 + delta, position="A"))
+                scores.append(_judge("j1", f"i{index}", 60, position="B"))
+            return analyze_judge_trust(scores)["positionBias"]
+
+        few = trials([40, 40, 40, 40])
+        self.assertEqual(few["sampleSize"], 4)
+        self.assertEqual(few["meanDelta"], 40)
+        self.assertIsNone(few["confidenceInterval"])
+        self.assertIsNone(few["significant"])
+
+        shifted = trials([10, 13, 9, 11, 13, 8])
+        self.assertEqual(shifted["meanDelta"], 10.6667)
+        self.assertEqual(shifted["standardDeviation"], 2.0656)
+        self.assertEqual(shifted["confidenceInterval"], {"level": 0.95, "lower": 8.4986, "upper": 12.8347})
+        self.assertIs(shifted["significant"], True)
+
+        noisy = trials([5, -6, 4, -3, 2])
+        self.assertLess(noisy["confidenceInterval"]["lower"], 0)
+        self.assertGreater(noisy["confidenceInterval"]["upper"], 0)
+        self.assertIs(noisy["significant"], False)
+
+    def test_position_trials_pair_by_item_judge_and_run(self):
+        trust = analyze_judge_trust(
+            [
+                _judge("j1", "x", 90, position="A", runId="r1"),
+                _judge("j1", "x", 70, position="B", runId="r1"),
+                _judge("j1", "x", 85, position="A", runId="r2"),
+                _judge("j2", "x", 60, position="B", runId="r1"),
             ]
         )
-        self.assertEqual(trust["agreementScore"], 0)
-        self.assertEqual(trust["disagreementCount"], 2)
-        self.assertEqual(trust["runCount"], 2)
-        self.assertTrue(trust["positionBiasDetected"])
-        self.assertGreater(trust["scoreVariance"], 0)
+        bias = trust["positionBias"]
+        self.assertEqual(bias["sampleSize"], 1)
+        self.assertEqual(bias["unpairedCount"], 2)
+        self.assertEqual(
+            bias["trials"],
+            [{"itemId": "x", "judgeId": "j1", "runId": "r1", "scoreA": 90, "scoreB": 70, "delta": 20}],
+        )
+        self.assertTrue(any("position-tagged" in item for item in trust["limitations"]))
+
+    def test_rejects_invalid_judge_input(self):
+        valid = _judge("j1", "x", 4)
+        bad_inputs = {
+            "empty": [],
+            "not an object": ["j1"],
+            "missing judge": [{"itemId": "x", "score": 4}],
+            "blank item": [_judge("j1", "  ", 4)],
+            "numeric item": [_judge("j1", 7, 4)],
+            "null run": [_judge("j1", "x", 4, runId=None)],
+            "bad position": [_judge("j1", "x", 4, position="C")],
+            "missing score": [{"judgeId": "j1", "itemId": "x"}],
+            "null score": [_judge("j1", "x", None)],
+            "string score": [_judge("j1", "x", "4")],
+            "bool score": [_judge("j1", "x", True)],
+            "infinite score": [_judge("j1", "x", float("inf"))],
+            "below range": [_judge("j1", "x", -1)],
+            "above range": [_judge("j1", "x", 101)],
+            "duplicate": [valid, dict(valid, score=5)],
+        }
+        for name, scores in bad_inputs.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                analyze_judge_trust(scores)
+
+    def test_rejects_invalid_options_and_honours_custom_range(self):
+        for options in ({"scoreRange": {"min": 5, "max": 1}}, {"tolerance": -1}, {"scoreRange": {}}):
+            with self.subTest(options), self.assertRaises(ValueError):
+                analyze_judge_trust([_judge("j1", "x", 3)], options)
+        with self.assertRaises(ValueError):
+            analyze_judge_trust([_judge("j1", "x", 7)], {"scoreRange": {"min": 1, "max": 5}})
+        trust = analyze_judge_trust(
+            [_judge("j1", "x", 4), _judge("j2", "x", 5), _judge("j1", "y", 2), _judge("j2", "y", 2)],
+            {"scoreRange": {"min": 1, "max": 5}, "tolerance": 1},
+        )
+        self.assertEqual(trust["toleranceAgreement"], 100)
+        self.assertEqual(trust["agreementScore"], 50)
 
 
 class SuiteEvaluationTests(unittest.TestCase):
@@ -483,6 +624,24 @@ class BenchmarkCaseTests(unittest.TestCase):
         metrics = compute_metrics([case], [{"claims": [{"verdict": "supported"}]}])
         self.assertEqual(metrics["correct"], 0)
         self.assertEqual(metrics["claims"], 2)
+
+    def test_confusion_matrix_and_criterion_stats(self):
+        case = {"id": "x", "expected": ["supported", "unsupported", "supported"]}
+        evaluation = {"claims": [{"verdict": "supported"}, {"verdict": "supported"}]}
+        matrix = compute_metrics([case], [evaluation])["confusion"]
+        self.assertEqual(matrix["supported"]["claim_count_mismatch"], 2)
+        self.assertEqual(matrix["unsupported"]["claim_count_mismatch"], 1)
+
+        payload = {"answers": [{"rubric": {"criteria": [{}]}}, {"id": "no-rubric"}]}
+        result = {
+            "answers": [
+                {"criteria": [{"criterionId": "c", "normalizedScore": 1.0, "status": "satisfied"}]},
+                {"criteria": [{"criterionId": "c", "normalizedScore": 0.0, "status": "missing_evidence"}]},
+            ]
+        }
+        stats = compute_criterion_stats(payload, result)
+        self.assertEqual(stats["c"]["evaluations"], 1)
+        self.assertEqual(stats["c"]["statuses"], {"satisfied": 1})
 
 
 class RoundingTests(unittest.TestCase):

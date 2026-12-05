@@ -949,57 +949,305 @@ export function evaluateAnswer(
   };
 }
 
-export function analyzeJudgeTrust(scores: JudgeScore[]): JudgeTrust {
-  if (!scores.length) throw new Error("At least one judge score is required.");
-  if (scores.some((entry) => !Number.isFinite(entry.score))) {
-    throw new Error("Judge scores must be finite numbers.");
-  }
+export interface JudgeTrustOptions {
+  /** Inclusive range every score must fall in. Defaults to 0-100. */
+  scoreRange?: { min: number; max: number };
+  /** Largest score gap counted as tolerance agreement. Defaults to 5% of the range. */
+  tolerance?: number;
+}
 
-  const byItem = new Map<string, JudgeScore[]>();
-  for (const entry of scores) {
-    const values = byItem.get(entry.itemId) ?? [];
-    values.push(entry);
-    byItem.set(entry.itemId, values);
+const DEFAULT_SCORE_RANGE = { min: 0, max: 100 };
+const DEFAULT_TOLERANCE_SHARE = 0.05;
+const MIN_AGREEMENT_COMPARISONS = 2;
+const MIN_KAPPA_COMPARISONS = 10;
+const MIN_INTERVAL_PAIRS = 5;
+const SMALL_SAMPLE_CELLS = 5;
+const INTERVAL_LEVEL = 0.95;
+// Two-sided 95% Student t critical values for 1 to 30 degrees of freedom.
+const T_CRITICAL_95 = [
+  12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145,
+  2.131, 2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048,
+  2.045, 2.042,
+];
+
+function tCritical95(degreesOfFreedom: number): number {
+  if (degreesOfFreedom <= 30) return T_CRITICAL_95[degreesOfFreedom - 1];
+  // Rounding the degrees of freedom down keeps the interval slightly wide rather than narrow.
+  if (degreesOfFreedom < 40) return 2.042;
+  if (degreesOfFreedom < 60) return 2.021;
+  if (degreesOfFreedom < 120) return 2.0;
+  return 1.98;
+}
+
+function orderedSum(values: number[]): number {
+  let total = 0;
+  for (const value of values) total += value;
+  return total;
+}
+
+function requireId(value: unknown, field: string, index: number): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Judge score at index ${index} needs a non-empty string ${field}.`);
   }
-  let agreements = 0;
+  return value;
+}
+
+function resolveJudgeOptions(options: JudgeTrustOptions) {
+  const range = options.scoreRange ?? DEFAULT_SCORE_RANGE;
+  if (!Number.isFinite(range.min) || !Number.isFinite(range.max) || range.min >= range.max) {
+    throw new Error("scoreRange needs finite min and max values with min below max.");
+  }
+  const tolerance = options.tolerance ?? (range.max - range.min) * DEFAULT_TOLERANCE_SHARE;
+  if (!Number.isFinite(tolerance) || tolerance < 0) {
+    throw new Error("tolerance must be a finite number that is not negative.");
+  }
+  return { range: { min: range.min, max: range.max }, tolerance };
+}
+
+interface ValidJudgeScore {
+  judgeId: string;
+  itemId: string;
+  runId: string;
+  position: "A" | "B" | null;
+  score: number;
+}
+
+function validateJudgeScores(
+  scores: unknown,
+  range: { min: number; max: number },
+): ValidJudgeScore[] {
+  if (!Array.isArray(scores) || scores.length === 0) {
+    throw new Error("At least one judge score is required.");
+  }
+  const seen = new Map<string, number>();
+  return scores.map((raw: unknown, index) => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new Error(`Judge score at index ${index} must be an object.`);
+    }
+    const entry = raw as Record<string, unknown>;
+    const judgeId = requireId(entry.judgeId, "judgeId", index);
+    const itemId = requireId(entry.itemId, "itemId", index);
+    const runId = entry.runId === undefined ? "default" : requireId(entry.runId, "runId", index);
+    if (entry.position !== undefined && entry.position !== "A" && entry.position !== "B") {
+      throw new Error(`Judge score at index ${index} has position ${JSON.stringify(entry.position)}; use "A" or "B".`);
+    }
+    const position = (entry.position as "A" | "B" | undefined) ?? null;
+    const score = entry.score;
+    if (score === undefined || score === null) {
+      throw new Error(`Judge score at index ${index} is missing a score.`);
+    }
+    if (typeof score !== "number" || !Number.isFinite(score)) {
+      throw new Error(`Judge score at index ${index} must be a finite number.`);
+    }
+    if (score < range.min || score > range.max) {
+      throw new Error(
+        `Judge score at index ${index} is ${score}, outside the allowed range ${range.min} to ${range.max}.`,
+      );
+    }
+    const key = JSON.stringify([judgeId, itemId, runId, position]);
+    const first = seen.get(key);
+    if (first !== undefined) {
+      throw new Error(
+        `Judge score at index ${index} duplicates index ${first} (judge ${judgeId}, item ${itemId}, run ${runId}, position ${position ?? "none"}).`,
+      );
+    }
+    seen.set(key, index);
+    return { judgeId, itemId, runId, position, score };
+  });
+}
+
+function weightedKappa(
+  pairs: Array<[number, number]>,
+): { kappa: number | null; reason: string | null } {
+  const observed = orderedSum(pairs.map(([left, right]) => Math.abs(left - right)));
+  const countsOf = (index: 0 | 1) => {
+    const counts = new Map<number, number>();
+    for (const pair of pairs) counts.set(pair[index], (counts.get(pair[index]) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => a[0] - b[0]);
+  };
+  const leftCounts = countsOf(0);
+  const rightCounts = countsOf(1);
+  let expected = 0;
+  for (const [leftValue, leftCount] of leftCounts) {
+    for (const [rightValue, rightCount] of rightCounts) {
+      expected += leftCount * rightCount * Math.abs(leftValue - rightValue);
+    }
+  }
+  if (expected === 0) {
+    return { kappa: null, reason: "Weighted kappa is undefined because chance disagreement is zero." };
+  }
+  // Linear weights share the same range divisor in both terms, so it cancels out.
+  return { kappa: roundTo(1 - (observed * pairs.length) / expected, 10000), reason: null };
+}
+
+function analyzePositionBias(entries: ValidJudgeScore[]): JudgeTrust["positionBias"] {
+  const groups = new Map<string, { item: ValidJudgeScore; a?: number; b?: number }>();
+  let tagged = 0;
+  for (const entry of entries) {
+    if (entry.position === null) continue;
+    tagged += 1;
+    const key = JSON.stringify([entry.itemId, entry.judgeId, entry.runId]);
+    const group = groups.get(key) ?? { item: entry };
+    if (entry.position === "A") group.a = entry.score;
+    else group.b = entry.score;
+    groups.set(key, group);
+  }
+  const trials = [...groups.values()]
+    .filter((group) => group.a !== undefined && group.b !== undefined)
+    .map((group) => ({
+      itemId: group.item.itemId,
+      judgeId: group.item.judgeId,
+      runId: group.item.runId,
+      scoreA: group.a as number,
+      scoreB: group.b as number,
+      delta: (group.a as number) - (group.b as number),
+    }));
+  const deltas = trials.map((trial) => trial.delta);
+  const count = deltas.length;
+  const mean = count > 0 ? orderedSum(deltas) / count : null;
+  const deviation =
+    mean !== null && count >= 2
+      ? Math.sqrt(orderedSum(deltas.map((delta) => (delta - mean) * (delta - mean))) / (count - 1))
+      : null;
+  let confidenceInterval: JudgeTrust["positionBias"]["confidenceInterval"] = null;
+  let significant: boolean | null = null;
+  if (mean !== null && deviation !== null && count >= MIN_INTERVAL_PAIRS) {
+    const margin = (tCritical95(count - 1) * deviation) / Math.sqrt(count);
+    const lower = mean - margin;
+    const upper = mean + margin;
+    significant = lower > 0 || upper < 0;
+    confidenceInterval = {
+      level: INTERVAL_LEVEL,
+      lower: roundTo(lower, 10000),
+      upper: roundTo(upper, 10000),
+    };
+  }
+  return {
+    sampleSize: count,
+    unpairedCount: tagged - count * 2,
+    trials,
+    meanDelta: mean === null ? null : roundTo(mean, 10000),
+    standardDeviation: deviation === null ? null : roundTo(deviation, 10000),
+    confidenceInterval,
+    significant,
+  };
+}
+
+export function analyzeJudgeTrust(scores: JudgeScore[], options: JudgeTrustOptions = {}): JudgeTrust {
+  const { range, tolerance } = resolveJudgeOptions(options);
+  const entries = validateJudgeScores(scores, range);
+
+  const cells = new Map<string, ValidJudgeScore[]>();
+  for (const entry of entries) {
+    const key = JSON.stringify([entry.itemId, entry.runId, entry.position]);
+    const cell = cells.get(key) ?? [];
+    cell.push(entry);
+    cells.set(key, cell);
+  }
+  const judgeIds = [...new Set(entries.map((entry) => entry.judgeId))];
+  const runCount = new Set(entries.map((entry) => entry.runId)).size;
+
   let comparisons = 0;
-  let disagreementCount = 0;
-  for (const entries of byItem.values()) {
-    for (let left = 0; left < entries.length; left += 1) {
-      for (let right = left + 1; right < entries.length; right += 1) {
+  let exact = 0;
+  let withinTolerance = 0;
+  let sampleSize = 0;
+  let unmatched = 0;
+  const cellVariances: number[] = [];
+  const kappaPairs: Array<[number, number]> = [];
+  for (const cell of cells.values()) {
+    if (cell.length < 2) {
+      unmatched += cell.length;
+      continue;
+    }
+    sampleSize += 1;
+    const values = cell.map((entry) => entry.score);
+    const mean = orderedSum(values) / values.length;
+    cellVariances.push(
+      orderedSum(values.map((value) => (value - mean) * (value - mean))) / values.length,
+    );
+    for (let left = 0; left < cell.length; left += 1) {
+      for (let right = left + 1; right < cell.length; right += 1) {
         comparisons += 1;
-        if (entries[left].score === entries[right].score) agreements += 1;
-        else disagreementCount += 1;
+        if (cell[left].score === cell[right].score) exact += 1;
+        if (Math.abs(cell[left].score - cell[right].score) <= tolerance) withinTolerance += 1;
       }
+    }
+    if (judgeIds.length === 2) {
+      const first = cell.find((entry) => entry.judgeId === judgeIds[0]);
+      const second = cell.find((entry) => entry.judgeId === judgeIds[1]);
+      if (first && second) kappaPairs.push([first.score, second.score]);
     }
   }
 
-  const itemVariances = [...byItem.values()].map((entries) => {
-    const mean = entries.reduce((sum, entry) => sum + entry.score, 0) / entries.length;
-    return entries.reduce((sum, entry) => sum + (entry.score - mean) ** 2, 0) / entries.length;
-  });
-  const scoreVariance =
-    itemVariances.length > 0
-      ? itemVariances.reduce((sum, variance) => sum + variance, 0) / itemVariances.length
-      : 0;
-  const positionA = scores.filter((entry) => entry.position === "A");
-  const positionB = scores.filter((entry) => entry.position === "B");
-  const mean = (entries: JudgeScore[]) =>
-    entries.length ? entries.reduce((sum, entry) => sum + entry.score, 0) / entries.length : null;
-  const aMean = mean(positionA);
-  const bMean = mean(positionB);
-  const positionScoreDelta = aMean !== null && bMean !== null ? aMean - bMean : 0;
+  const agreementReason =
+    comparisons < MIN_AGREEMENT_COMPARISONS
+      ? `Needs at least ${MIN_AGREEMENT_COMPARISONS} valid paired comparisons; found ${comparisons}.`
+      : null;
+  let kappa: number | null = null;
+  let kappaReason: string | null = null;
+  if (judgeIds.length !== 2) {
+    kappaReason = `Cohen's kappa needs exactly 2 judges; found ${judgeIds.length}.`;
+  } else if (comparisons < MIN_KAPPA_COMPARISONS) {
+    kappaReason = `Weighted kappa needs at least ${MIN_KAPPA_COMPARISONS} paired comparisons; found ${comparisons}.`;
+  } else if (entries.some((entry) => !Number.isInteger(entry.score))) {
+    kappaReason = "Weighted kappa needs whole-number scores.";
+  } else {
+    ({ kappa, reason: kappaReason } = weightedKappa(kappaPairs));
+  }
 
+  const positionBias = analyzePositionBias(entries);
+  const biasReason =
+    positionBias.confidenceInterval === null
+      ? `A confidence interval needs at least ${MIN_INTERVAL_PAIRS} complete position A/B pairs; found ${positionBias.sampleSize}.`
+      : null;
+
+  const limitations: string[] = [];
+  if (unmatched > 0) {
+    limitations.push(
+      `${unmatched} score(s) had no other judge on the same item, run, and position and were left out of agreement.`,
+    );
+  }
+  if (positionBias.unpairedCount > 0) {
+    limitations.push(
+      `${positionBias.unpairedCount} position-tagged score(s) had no counterpart in the other position and were left out of the bias trials.`,
+    );
+  }
+  if (sampleSize > 0 && sampleSize < SMALL_SAMPLE_CELLS) {
+    limitations.push(
+      `Only ${sampleSize} item/run/position cell(s) were compared; agreement figures are unstable below ${SMALL_SAMPLE_CELLS}.`,
+    );
+  }
+  if (comparisons > 0 && (comparisons > sampleSize || runCount > 1)) {
+    limitations.push(
+      "Comparisons that share an item, run, or judge are treated as independent, so agreement figures are descriptive.",
+    );
+  }
+  if (positionBias.confidenceInterval !== null) {
+    limitations.push("The position-bias interval treats each item/judge/run pair as an independent trial.");
+  }
+
+  const percent = (count: number) => roundHalfUp((count / comparisons) * 100);
   return {
-    agreementScore: comparisons ? Math.round((agreements / comparisons) * 100) : 100,
+    agreementScore: agreementReason === null ? percent(exact) : null,
     metric: "percent_agreement",
-    sampleCount: byItem.size,
-    runCount: new Set(scores.map((entry) => entry.runId ?? "default")).size,
-    judgeIds: [...new Set(scores.map((entry) => entry.judgeId))],
-    disagreementCount,
+    sampleSize,
+    comparisonsCount: comparisons,
+    disagreementsCount: comparisons - exact,
+    toleranceAgreement: agreementReason === null ? percent(withinTolerance) : null,
+    tolerance,
+    weightedKappa: kappa,
+    scoreRange: range,
+    runCount,
+    judgeIds,
     calculatedAt: new Date().toISOString(),
-    scoreVariance,
-    positionBiasDetected: aMean !== null && bMean !== null && Math.abs(positionScoreDelta) > 5,
-    positionScoreDelta,
+    scoreVariance: cellVariances.length > 0 ? orderedSum(cellVariances) / cellVariances.length : null,
+    metricAvailability: {
+      exactAgreement: { available: agreementReason === null, reason: agreementReason },
+      toleranceAgreement: { available: agreementReason === null, reason: agreementReason },
+      weightedKappa: { available: kappa !== null, reason: kappaReason },
+      positionBias: { available: biasReason === null, reason: biasReason },
+    },
+    positionBias,
+    limitations,
   };
 }

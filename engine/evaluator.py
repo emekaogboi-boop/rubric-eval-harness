@@ -10,11 +10,10 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from math import floor, isfinite
+from math import floor, isfinite, sqrt
 from typing import Any
 
 VAGUE_TERMS = (
@@ -1012,58 +1011,285 @@ def evaluate_answer(
     }
 
 
-def analyze_judge_trust(scores: list[dict[str, Any]]) -> dict[str, Any]:
-    if not scores:
-        raise ValueError("At least one judge score is required.")
-    if not all(isinstance(item, dict) for item in scores):
-        raise ValueError("Each judge score must be an object.")
-    if any("itemId" not in item or "judgeId" not in item for item in scores):
-        raise ValueError("Each judge score needs itemId and judgeId.")
-    if any(
-        not isinstance(item.get("score"), (int, float))
-        or isinstance(item.get("score"), bool)
-        or not isfinite(item["score"])
-        for item in scores
-    ):
-        raise ValueError("Judge scores must be finite numbers.")
+DEFAULT_SCORE_RANGE = {"min": 0, "max": 100}
+DEFAULT_TOLERANCE_SHARE = 0.05
+MIN_AGREEMENT_COMPARISONS = 2
+MIN_KAPPA_COMPARISONS = 10
+MIN_INTERVAL_PAIRS = 5
+SMALL_SAMPLE_CELLS = 5
+INTERVAL_LEVEL = 0.95
+# Two-sided 95% Student t critical values for 1 to 30 degrees of freedom.
+T_CRITICAL_95 = (
+    12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145,
+    2.131, 2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048,
+    2.045, 2.042,
+)  # fmt: skip
 
-    by_item: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for entry in scores:
-        by_item[str(entry["itemId"])].append(entry)
-    agreements = 0
-    comparisons = 0
-    disagreement_count = 0
-    item_variances: list[float] = []
-    for entries in by_item.values():
-        values = [entry["score"] for entry in entries]
-        mean = sum(values) / len(values)
-        item_variances.append(sum((value - mean) ** 2 for value in values) / len(values))
-        for index, left in enumerate(entries):
-            for right in entries[index + 1 :]:
+
+def _t_critical_95(degrees_of_freedom: int) -> float:
+    if degrees_of_freedom <= 30:
+        return T_CRITICAL_95[degrees_of_freedom - 1]
+    # Rounding the degrees of freedom down keeps the interval slightly wide rather than narrow.
+    if degrees_of_freedom < 40:
+        return 2.042
+    if degrees_of_freedom < 60:
+        return 2.021
+    if degrees_of_freedom < 120:
+        return 2.0
+    return 1.98
+
+
+def _ordered_sum(values: list[float]) -> float:
+    """Left-to-right sum. Python 3.12+ sum() compensates and would drift from JavaScript."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+
+
+def _require_id(value: Any, field: str, index: int) -> str:
+    if not isinstance(value, str) or not _js_trim(value):
+        raise ValueError(f"Judge score at index {index} needs a non-empty string {field}.")
+    return value
+
+
+def _resolve_judge_options(options: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    score_range = options.get("scoreRange")
+    if score_range is None:
+        score_range = DEFAULT_SCORE_RANGE
+    low, high = score_range.get("min"), score_range.get("max")
+    if not _is_number(low) or not _is_number(high) or low >= high:
+        raise ValueError("scoreRange needs finite min and max values with min below max.")
+    tolerance = options.get("tolerance")
+    if tolerance is None:
+        tolerance = (high - low) * DEFAULT_TOLERANCE_SHARE
+    if not _is_number(tolerance) or tolerance < 0:
+        raise ValueError("tolerance must be a finite number that is not negative.")
+    return {"min": low, "max": high}, tolerance
+
+
+def _validate_judge_scores(scores: Any, score_range: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(scores, list) or not scores:
+        raise ValueError("At least one judge score is required.")
+    seen: dict[tuple[str, str, str, str | None], int] = {}
+    valid = []
+    for index, entry in enumerate(scores):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Judge score at index {index} must be an object.")
+        judge_id = _require_id(entry.get("judgeId"), "judgeId", index)
+        item_id = _require_id(entry.get("itemId"), "itemId", index)
+        run_id = _require_id(entry["runId"], "runId", index) if "runId" in entry else "default"
+        position = entry.get("position") if "position" in entry else None
+        if "position" in entry and position not in ("A", "B"):
+            raise ValueError(
+                f"Judge score at index {index} has position {json.dumps(position)}; use \"A\" or \"B\"."
+            )
+        score = entry.get("score")
+        if score is None:
+            raise ValueError(f"Judge score at index {index} is missing a score.")
+        if not _is_number(score):
+            raise ValueError(f"Judge score at index {index} must be a finite number.")
+        if score < score_range["min"] or score > score_range["max"]:
+            raise ValueError(
+                f"Judge score at index {index} is {_js_number(score)}, outside the allowed range "
+                f"{_js_number(score_range['min'])} to {_js_number(score_range['max'])}."
+            )
+        key = (judge_id, item_id, run_id, position)
+        if key in seen:
+            raise ValueError(
+                f"Judge score at index {index} duplicates index {seen[key]} (judge {judge_id}, "
+                f"item {item_id}, run {run_id}, position {position or 'none'})."
+            )
+        seen[key] = index
+        valid.append(
+            {"judgeId": judge_id, "itemId": item_id, "runId": run_id, "position": position, "score": score}
+        )
+    return valid
+
+
+def _weighted_kappa(pairs: list[tuple[float, float]]) -> tuple[float | None, str | None]:
+    observed = _ordered_sum([abs(left - right) for left, right in pairs])
+    left_counts: dict[float, int] = {}
+    right_counts: dict[float, int] = {}
+    for left, right in pairs:
+        left_counts[left] = left_counts.get(left, 0) + 1
+        right_counts[right] = right_counts.get(right, 0) + 1
+    expected = 0.0
+    for left_value, left_count in sorted(left_counts.items()):
+        for right_value, right_count in sorted(right_counts.items()):
+            expected += left_count * right_count * abs(left_value - right_value)
+    if expected == 0:
+        return None, "Weighted kappa is undefined because chance disagreement is zero."
+    # Linear weights share the same range divisor in both terms, so it cancels out.
+    return _round_to(1 - (observed * len(pairs)) / expected, 10000), None
+
+
+def _analyze_position_bias(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    tagged = 0
+    for entry in entries:
+        if entry["position"] is None:
+            continue
+        tagged += 1
+        key = (entry["itemId"], entry["judgeId"], entry["runId"])
+        group = groups.setdefault(key, {"item": entry})
+        group[entry["position"]] = entry["score"]
+    trials = [
+        {
+            "itemId": group["item"]["itemId"],
+            "judgeId": group["item"]["judgeId"],
+            "runId": group["item"]["runId"],
+            "scoreA": group["A"],
+            "scoreB": group["B"],
+            "delta": group["A"] - group["B"],
+        }
+        for group in groups.values()
+        if "A" in group and "B" in group
+    ]
+    deltas = [trial["delta"] for trial in trials]
+    count = len(deltas)
+    mean = _ordered_sum(deltas) / count if count else None
+    deviation = None
+    if mean is not None and count >= 2:
+        deviation = sqrt(_ordered_sum([(delta - mean) * (delta - mean) for delta in deltas]) / (count - 1))
+    interval = None
+    significant = None
+    if mean is not None and deviation is not None and count >= MIN_INTERVAL_PAIRS:
+        margin = (_t_critical_95(count - 1) * deviation) / sqrt(count)
+        lower = mean - margin
+        upper = mean + margin
+        significant = lower > 0 or upper < 0
+        interval = {
+            "level": INTERVAL_LEVEL,
+            "lower": _round_to(lower, 10000),
+            "upper": _round_to(upper, 10000),
+        }
+    return {
+        "sampleSize": count,
+        "unpairedCount": tagged - count * 2,
+        "trials": trials,
+        "meanDelta": None if mean is None else _round_to(mean, 10000),
+        "standardDeviation": None if deviation is None else _round_to(deviation, 10000),
+        "confidenceInterval": interval,
+        "significant": significant,
+    }
+
+
+def analyze_judge_trust(
+    scores: list[dict[str, Any]], options: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    score_range, tolerance = _resolve_judge_options(options or {})
+    entries = _validate_judge_scores(scores, score_range)
+
+    cells: dict[tuple[str, str, str | None], list[dict[str, Any]]] = {}
+    for entry in entries:
+        cells.setdefault((entry["itemId"], entry["runId"], entry["position"]), []).append(entry)
+    judge_ids = list(dict.fromkeys(entry["judgeId"] for entry in entries))
+    run_count = len({entry["runId"] for entry in entries})
+
+    comparisons = exact = within_tolerance = sample_size = unmatched = 0
+    cell_variances: list[float] = []
+    kappa_pairs: list[tuple[float, float]] = []
+    for cell in cells.values():
+        if len(cell) < 2:
+            unmatched += len(cell)
+            continue
+        sample_size += 1
+        values = [entry["score"] for entry in cell]
+        mean = _ordered_sum(values) / len(values)
+        cell_variances.append(_ordered_sum([(value - mean) * (value - mean) for value in values]) / len(values))
+        for left_index, left in enumerate(cell):
+            for right in cell[left_index + 1 :]:
                 comparisons += 1
                 if left["score"] == right["score"]:
-                    agreements += 1
-                else:
-                    disagreement_count += 1
+                    exact += 1
+                if abs(left["score"] - right["score"]) <= tolerance:
+                    within_tolerance += 1
+        if len(judge_ids) == 2:
+            first = next((entry for entry in cell if entry["judgeId"] == judge_ids[0]), None)
+            second = next((entry for entry in cell if entry["judgeId"] == judge_ids[1]), None)
+            if first and second:
+                kappa_pairs.append((first["score"], second["score"]))
 
-    position_a = [entry["score"] for entry in scores if entry.get("position") == "A"]
-    position_b = [entry["score"] for entry in scores if entry.get("position") == "B"]
-    a_mean = sum(position_a) / len(position_a) if position_a else None
-    b_mean = sum(position_b) / len(position_b) if position_b else None
-    position_delta = a_mean - b_mean if a_mean is not None and b_mean is not None else 0.0
+    agreement_reason = (
+        f"Needs at least {MIN_AGREEMENT_COMPARISONS} valid paired comparisons; found {comparisons}."
+        if comparisons < MIN_AGREEMENT_COMPARISONS
+        else None
+    )
+    kappa = None
+    kappa_reason = None
+    if len(judge_ids) != 2:
+        kappa_reason = f"Cohen's kappa needs exactly 2 judges; found {len(judge_ids)}."
+    elif comparisons < MIN_KAPPA_COMPARISONS:
+        kappa_reason = (
+            f"Weighted kappa needs at least {MIN_KAPPA_COMPARISONS} paired comparisons; found {comparisons}."
+        )
+    elif any(not float(entry["score"]).is_integer() for entry in entries):
+        kappa_reason = "Weighted kappa needs whole-number scores."
+    else:
+        kappa, kappa_reason = _weighted_kappa(kappa_pairs)
+
+    position_bias = _analyze_position_bias(entries)
+    bias_reason = (
+        f"A confidence interval needs at least {MIN_INTERVAL_PAIRS} complete position A/B pairs; "
+        f"found {position_bias['sampleSize']}."
+        if position_bias["confidenceInterval"] is None
+        else None
+    )
+
+    limitations: list[str] = []
+    if unmatched > 0:
+        limitations.append(
+            f"{unmatched} score(s) had no other judge on the same item, run, and position "
+            "and were left out of agreement."
+        )
+    if position_bias["unpairedCount"] > 0:
+        limitations.append(
+            f"{position_bias['unpairedCount']} position-tagged score(s) had no counterpart in the "
+            "other position and were left out of the bias trials."
+        )
+    if 0 < sample_size < SMALL_SAMPLE_CELLS:
+        limitations.append(
+            f"Only {sample_size} item/run/position cell(s) were compared; agreement figures are "
+            f"unstable below {SMALL_SAMPLE_CELLS}."
+        )
+    if comparisons > 0 and (comparisons > sample_size or run_count > 1):
+        limitations.append(
+            "Comparisons that share an item, run, or judge are treated as independent, "
+            "so agreement figures are descriptive."
+        )
+    if position_bias["confidenceInterval"] is not None:
+        limitations.append("The position-bias interval treats each item/judge/run pair as an independent trial.")
+
+    def percent(count: int) -> int:
+        return _round_half_up((count / comparisons) * 100)
+
     return {
-        "agreementScore": _round_half_up(agreements / comparisons * 100) if comparisons else 100,
+        "agreementScore": percent(exact) if agreement_reason is None else None,
         "metric": "percent_agreement",
-        "sampleCount": len(by_item),
-        "runCount": len({entry.get("runId", "default") for entry in scores}),
-        "judgeIds": list(dict.fromkeys(entry["judgeId"] for entry in scores)),
-        "disagreementCount": disagreement_count,
+        "sampleSize": sample_size,
+        "comparisonsCount": comparisons,
+        "disagreementsCount": comparisons - exact,
+        "toleranceAgreement": percent(within_tolerance) if agreement_reason is None else None,
+        "tolerance": tolerance,
+        "weightedKappa": kappa,
+        "scoreRange": score_range,
+        "runCount": run_count,
+        "judgeIds": judge_ids,
         "calculatedAt": datetime.now(timezone.utc).isoformat(),
-        "scoreVariance": sum(item_variances) / len(item_variances) if item_variances else 0.0,
-        "positionBiasDetected": (
-            a_mean is not None and b_mean is not None and abs(position_delta) > 5
-        ),
-        "positionScoreDelta": position_delta,
+        "scoreVariance": _ordered_sum(cell_variances) / len(cell_variances) if cell_variances else None,
+        "metricAvailability": {
+            "exactAgreement": {"available": agreement_reason is None, "reason": agreement_reason},
+            "toleranceAgreement": {"available": agreement_reason is None, "reason": agreement_reason},
+            "weightedKappa": {"available": kappa is not None, "reason": kappa_reason},
+            "positionBias": {"available": bias_reason is None, "reason": bias_reason},
+        },
+        "positionBias": position_bias,
+        "limitations": limitations,
     }
 
 
@@ -1115,7 +1341,10 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
         "rubricDoctor": rubric_doctor,
     }
     if isinstance(suite.get("judgeScores"), list) and suite["judgeScores"]:
-        report["judgeTrust"] = analyze_judge_trust(suite["judgeScores"])
+        judge_options = suite.get("judgeOptions")
+        if judge_options is not None and not isinstance(judge_options, dict):
+            raise ValueError("judgeOptions must be an object.")
+        report["judgeTrust"] = analyze_judge_trust(suite["judgeScores"], judge_options)
     return report
 
 
