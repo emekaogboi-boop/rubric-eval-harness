@@ -64,7 +64,10 @@ def run_python(payload: dict[str, Any]) -> dict[str, Any]:
         trust.pop("calculatedAt")
         judge.append(trust)
     result = {
-        "answers": [evaluate_answer(item["answer"], item["sources"]) for item in payload["answers"]],
+        "answers": [
+            evaluate_answer(item["answer"], item["sources"], item.get("rubric"))
+            for item in payload["answers"]
+        ],
         "rubrics": [lint_rubric(item["rubric"]) for item in payload["rubrics"]],
         "judgeScores": judge,
     }
@@ -76,7 +79,10 @@ def run_typescript(payload: dict[str, Any]) -> dict[str, Any]:
     if node is None:
         raise TypeScriptUnavailable("Node.js was not found on PATH.")
     request = {
-        "answers": [{"answer": a["answer"], "sources": a["sources"]} for a in payload["answers"]],
+        "answers": [
+            {"answer": a["answer"], "sources": a["sources"], "rubric": a.get("rubric")}
+            for a in payload["answers"]
+        ],
         "rubrics": [item["rubric"] for item in payload["rubrics"]],
         "judgeScores": [item["scores"] for item in payload["judgeScores"]],
     }
@@ -105,14 +111,16 @@ def compare_engines(
     for item, py, ts in zip(payload["answers"], python_result["answers"], ts_result["answers"]):
         py_verdicts = [claim["verdict"] for claim in py["claims"]]
         ts_verdicts = [claim["verdict"] for claim in ts["claims"]]
+        py_scores = (py["claimVerificationScore"], py["rubricScore"], py["overallQualityScore"])
+        ts_scores = (ts["claimVerificationScore"], ts["rubricScore"], ts["overallQualityScore"])
         verdict_matches += py_verdicts == ts_verdicts
-        score_matches += py["qualityScore"] == ts["qualityScore"]
+        score_matches += py_scores == ts_scores
         if py == ts:
             exact_matches += 1
         else:
             differences.append(
-                f"answer {item['id']}: python={py_verdicts}/{py['qualityScore']} "
-                f"typescript={ts_verdicts}/{ts['qualityScore']}"
+                f"answer {item['id']}: python={py_verdicts}/{py_scores} "
+                f"typescript={ts_verdicts}/{ts_scores}"
             )
     for section, key in (("rubrics", "rubric"), ("judgeScores", "judge")):
         for item, py, ts in zip(payload[section], python_result[section], ts_result[section]):
@@ -198,7 +206,7 @@ def format_report(
         lines += [
             "TypeScript/Python parity:",
             f"  verdicts identical: {parity['verdict_matches']}/{parity['answers']} answers",
-            f"  quality scores identical: {parity['score_matches']}/{parity['answers']} answers",
+            f"  quality scores identical: {parity['score_matches']}/{parity['answers']} answers (claim, rubric, overall)",
             f"  full results identical: {parity['exact_matches']}/{parity['answers']} answers",
             f"  rubric and judge fixtures compared: {parity['other_items']}, "
             f"differences overall: {len(parity['differences'])}",

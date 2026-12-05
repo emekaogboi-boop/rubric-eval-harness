@@ -12,7 +12,9 @@ for await (const chunk of process.stdin) chunks.push(chunk);
 const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 
 const result = {
-  answers: (payload.answers ?? []).map(({ answer, sources }) => engine.evaluateAnswer(answer, sources)),
+  answers: (payload.answers ?? []).map(({ answer, sources, rubric }) =>
+    engine.evaluateAnswer(answer, sources, rubric),
+  ),
   rubrics: (payload.rubrics ?? []).map((rubric) => engine.lintRubric(rubric)),
   judgeScores: (payload.judgeScores ?? []).map((scores) => {
     const trust = engine.analyzeJudgeTrust(scores);

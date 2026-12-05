@@ -80,6 +80,302 @@ class ClaimGuardTests(unittest.TestCase):
         )
         self.assertEqual(claims[0]["verdict"], "unverifiable")
 
+    def verdicts(self, answer, content):
+        claims = assess_claims(answer, [{"id": "s", "title": "S", "content": content}])
+        return [claim["verdict"] for claim in claims]
+
+    def test_dates_match_across_formats_and_flag_wrong_dates(self):
+        content = "The audit closed on March 3, 2024. The report was filed on 2024-04-15."
+        self.assertEqual(
+            self.verdicts(
+                "The audit closed on 3 March 2024. The report was filed on April 16, 2024. "
+                "The audit closed in March 2024.",
+                content,
+            ),
+            ["supported", "contradicted", "supported"],
+        )
+
+    def test_percentages_and_currency_scale_and_tolerance(self):
+        self.assertEqual(
+            self.verdicts(
+                "Operating margin was 18.5%. Operating margin was 18 per cent. Revenue grew about 12.4%.",
+                "Operating margin was 18.5 percent and revenue grew 12%.",
+            ),
+            ["supported", "contradicted", "supported"],
+        )
+        claims = assess_claims(
+            "Revenue was $2.4 billion. Revenue was 2,430 million dollars. Revenue was $2.6 billion.",
+            [{"id": "s", "title": "S", "content": "Revenue was $2.43 billion."}],
+        )
+        self.assertEqual(
+            [claim["verdict"] for claim in claims], ["supported", "supported", "contradicted"]
+        )
+        self.assertEqual(claims[0]["quantityChecks"][0]["outcome"], "within_tolerance")
+        self.assertEqual(claims[1]["quantityChecks"][0]["outcome"], "exact")
+        self.assertEqual(claims[2]["quantityChecks"][0]["sourceValue"], "$2.43 billion")
+
+    def test_numerically_equal_values_are_not_conflicts(self):
+        self.assertEqual(
+            self.verdicts("The ratio is 0.5. The limit is 1000.", "The ratio is 0.50 and the limit is 1,000."),
+            ["supported", "supported"],
+        )
+
+    def test_negation_flips_including_curly_apostrophes_and_opposing_verbs(self):
+        self.assertEqual(
+            self.verdicts("The service can be used offline.", "The service can\u2019t be used offline."),
+            ["contradicted"],
+        )
+        self.assertEqual(
+            self.verdicts(
+                "Patients with kidney disease can take this drug.",
+                "Patients with kidney disease should avoid this drug.",
+            ),
+            ["contradicted"],
+        )
+
+    def test_negation_in_another_clause_does_not_flip_the_verdict(self):
+        content = "Guidance was not provided, but revenue grew."
+        self.assertEqual(
+            self.verdicts("Revenue grew. Guidance was provided.", content),
+            ["supported", "contradicted"],
+        )
+
+    def test_missing_value_is_unsupported_not_contradicted(self):
+        claim = assess_claims(
+            "Revenue grew 40% this year.",
+            [{"id": "s", "title": "S", "content": "Revenue grew strongly this year."}],
+        )[0]
+        self.assertEqual(claim["verdict"], "unsupported")
+        self.assertEqual(claim["quantityChecks"][0]["outcome"], "absent")
+        self.assertNotIn("sourceValue", claim["quantityChecks"][0])
+
+    def test_missing_or_irrelevant_evidence_reports_zero_confidence(self):
+        no_sources = assess_claims("Revenue was $10.", [])[0]
+        self.assertEqual(
+            (no_sources["verdict"], no_sources["evidenceStatus"], no_sources["matchConfidence"]),
+            ("unverifiable", "none", 0),
+        )
+        irrelevant = assess_claims(
+            "The spacecraft launched on Tuesday.",
+            [{"id": "s", "title": "S", "content": "Quarterly revenue was $2.4 billion."}],
+        )[0]
+        self.assertEqual(
+            (irrelevant["evidenceStatus"], irrelevant["matchConfidence"], irrelevant["evidence"]),
+            ("irrelevant", 0, []),
+        )
+        self.assertLess(irrelevant["matchScore"], 0.2)
+
+    def test_match_confidence_is_never_inflated_above_term_overlap(self):
+        claim = assess_claims(
+            "Revenue was $2.4 billion.",
+            [{"id": "s", "title": "S", "content": "Revenue was $2.4 billion."}],
+        )[0]
+        self.assertEqual((claim["matchScore"], claim["matchConfidence"]), (1.0, 0.99))
+
+
+RUBRIC_SUITE = {
+    "sources": [
+        {
+            "id": "fin",
+            "title": "Earnings",
+            "content": (
+                "Northstar reported revenue of $2.4 billion. Operating margin was 18.5%. "
+                "Full-year guidance was not provided."
+            ),
+        },
+        {"id": "memo", "title": "Memo", "content": "The office moved to Denver in March 2024."},
+    ],
+    "answer": (
+        "Northstar reported revenue of $2.4 billion. Operating margin was 21%. "
+        "Full-year guidance was not provided. The office moved to Denver."
+    ),
+    "rubric": {
+        "scale": "1-10",
+        "criteria": [
+            {
+                "id": "revenue",
+                "name": "Revenue",
+                "description": "Report revenue exactly.",
+                "expectedOutcome": "Revenue of $2.4 billion",
+                "weight": 3,
+            },
+            {
+                "id": "margin",
+                "name": "Operating margin",
+                "description": "Report operating margin exactly as stated.",
+                "expectedOutcome": "Operating margin of 18.5%",
+                "weight": 2,
+            },
+            {
+                "id": "guidance",
+                "name": "Guidance",
+                "description": "State whether full-year guidance was provided.",
+                "weight": 2,
+            },
+            {
+                "id": "office",
+                "name": "Office location",
+                "description": "State where the office moved.",
+                "weight": 1,
+                "evidenceSourceIds": ["fin"],
+            },
+            {
+                "id": "headcount",
+                "name": "Headcount",
+                "description": "State the number of employees.",
+                "weight": 1,
+            },
+        ],
+    },
+}
+
+
+class RubricScoringTests(unittest.TestCase):
+    def evaluate(self, **changes):
+        report = evaluate_suite({**RUBRIC_SUITE, **changes})
+        criteria = {item["criterionId"]: item for item in report["answers"][0]["criteria"]}
+        return report, report["answers"][0], criteria
+
+    def test_scores_every_criterion_independently(self):
+        _, _, criteria = self.evaluate()
+        self.assertEqual(
+            {key: item["status"] for key, item in criteria.items()},
+            {
+                "revenue": "satisfied",
+                "margin": "contradicted",
+                "guidance": "satisfied",
+                "office": "missing_evidence",
+                "headcount": "missing_evidence",
+            },
+        )
+        revenue = criteria["revenue"]
+        self.assertEqual(
+            (revenue["weight"], revenue["maxScore"], revenue["achievedScore"]), (3, 10, 10)
+        )
+        self.assertEqual((revenue["normalizedScore"], revenue["weightedContribution"]), (1, 33.33))
+        self.assertEqual(revenue["relevantClaimIds"], ["claim-1"])
+        self.assertEqual(
+            revenue["supportingEvidence"][0]["quotedPassage"],
+            "Northstar reported revenue of $2.4 billion.",
+        )
+        self.assertEqual(criteria["margin"]["achievedScore"], 0)
+
+    def test_missing_evidence_lists_what_is_missing(self):
+        _, _, criteria = self.evaluate()
+        self.assertEqual(criteria["office"]["missingEvidence"], ["source support for claim-4"])
+        self.assertEqual(criteria["headcount"]["relevantClaimIds"], [])
+        self.assertIn('required term "employees"', criteria["headcount"]["missingEvidence"])
+        self.assertEqual(criteria["headcount"]["weightedContribution"], 0)
+
+    def test_rubric_claim_and_overall_scores_are_separate(self):
+        report, answer, _ = self.evaluate()
+        self.assertEqual(answer["rubricScore"], 56)
+        self.assertEqual(answer["claimVerificationScore"], 75)
+        self.assertEqual(answer["overallQualityScore"], 64)
+        self.assertEqual(
+            (report["score"], report["rubricScore"], report["claimVerificationScore"]), (64, 56, 75)
+        )
+
+    def test_without_a_rubric_overall_score_equals_claim_score(self):
+        report = evaluate_suite({key: value for key, value in RUBRIC_SUITE.items() if key != "rubric"})
+        answer = report["answers"][0]
+        self.assertIsNone(answer["rubricScore"])
+        self.assertEqual(answer["criteria"], [])
+        self.assertEqual(answer["overallQualityScore"], answer["claimVerificationScore"])
+
+    def test_pass_fail_scale_is_all_or_nothing(self):
+        rubric = {**RUBRIC_SUITE["rubric"], "scale": "pass_fail"}
+        _, _, criteria = self.evaluate(rubric=rubric)
+        self.assertEqual(
+            [(item["maxScore"], item["achievedScore"]) for item in criteria.values()],
+            [(1, 1), (1, 0), (1, 1), (1, 0), (1, 0)],
+        )
+
+    def test_prohibition_criterion_fails_only_when_a_claim_asserts_it(self):
+        rubric = {
+            "criteria": [
+                {
+                    "id": "no-forecast",
+                    "name": "No forecast",
+                    "description": "Do not forecast future revenue growth.",
+                    "weight": 1,
+                }
+            ]
+        }
+        sources = [{"id": "s", "title": "S", "content": "Revenue was $2.4 billion."}]
+        clean = evaluate_suite({"sources": sources, "answer": "Revenue was $2.4 billion.", "rubric": rubric})
+        forecast = evaluate_suite(
+            {"sources": sources, "answer": "Future revenue growth will continue.", "rubric": rubric}
+        )
+        self.assertEqual(clean["answers"][0]["criteria"][0]["status"], "satisfied")
+        self.assertEqual(forecast["answers"][0]["criteria"][0]["status"], "contradicted")
+
+    def test_no_sources_means_no_rubric_credit(self):
+        _, answer, criteria = self.evaluate(sources=[])
+        self.assertEqual(answer["rubricScore"], 0)
+        self.assertEqual(criteria["revenue"]["status"], "missing_evidence")
+
+    def test_invalid_weights_score_zero_instead_of_skewing_the_rubric(self):
+        rubric = {
+            "criteria": [
+                {"id": "a", "name": "Revenue", "description": "Report revenue.", "weight": 1},
+                {"id": "b", "name": "Revenue", "description": "Report revenue.", "weight": -5},
+            ]
+        }
+        report = evaluate_suite(
+            {
+                "sources": [{"id": "s", "title": "S", "content": "Revenue was $2.4 billion."}],
+                "answer": "Revenue was $2.4 billion.",
+                "rubric": rubric,
+            }
+        )
+        criteria = report["answers"][0]["criteria"]
+        self.assertEqual([item["weight"] for item in criteria], [1, 0])
+        self.assertEqual(report["answers"][0]["rubricScore"], 100)
+
+    def test_free_form_description_with_stems_and_a_do_not_tail_can_be_satisfied(self):
+        report = evaluate_suite(
+            {
+                "sources": [
+                    {
+                        "id": "release",
+                        "title": "Release",
+                        "content": (
+                            "Northstar reported revenue of $2.4 billion, an increase of 8% from the "
+                            "prior-year quarter."
+                        ),
+                    }
+                ],
+                "answer": "Revenue was $2.4 billion. Revenue increased 8% year over year.",
+                "rubric": {
+                    "criteria": [
+                        {
+                            "id": "revenue",
+                            "name": "Revenue",
+                            "description": (
+                                "Report revenue of $2.4 billion and the 8% year-over-year increase; "
+                                "do not change either source value."
+                            ),
+                            "weight": 1,
+                        }
+                    ]
+                },
+            }
+        )
+        criterion = report["answers"][0]["criteria"][0]
+        self.assertEqual((criterion["status"], criterion["missingEvidence"]), ("satisfied", []))
+
+    def test_rejects_unknown_scale_and_malformed_criterion_fields(self):
+        base = {"sources": [], "answer": "A claim."}
+        bad_rubrics = [
+            {"scale": "1-100", "criteria": []},
+            {"criteria": [{"id": "a", "weight": 1, "expectedOutcome": 5}]},
+            {"criteria": [{"id": "a", "weight": 1, "evidenceSourceIds": "fin"}]},
+        ]
+        for rubric in bad_rubrics:
+            with self.subTest(rubric=rubric), self.assertRaises(ValueError):
+                evaluate_suite({**base, "rubric": rubric})
+
 
 class JudgeTrustTests(unittest.TestCase):
     def test_reports_agreement_variance_and_position_bias(self):

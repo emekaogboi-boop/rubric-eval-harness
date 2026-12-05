@@ -53,6 +53,80 @@
       "id": "empty-and-no-sources",
       "sources": [],
       "answer": "Anything at all."
+    },
+    {
+      "id": "dates-in-several-formats",
+      "sources": [{"id": "s1", "title": "Audit", "content": "The audit closed on March 3, 2024. The report was filed on 2024-04-15."}],
+      "answer": "The audit closed on 3 March 2024. The report was filed on April 16, 2024. The audit closed in March 2024. The audit closed on March 3."
+    },
+    {
+      "id": "percent-and-hedged-values",
+      "sources": [{"id": "s1", "title": "Results", "content": "Operating margin was 18.5 percent and revenue grew 12%."}],
+      "answer": "Operating margin was 18.5%. Revenue grew about 12.4%. Revenue grew 15%. Operating margin was 18 per cent."
+    },
+    {
+      "id": "currency-scale-and-rounding",
+      "sources": [{"id": "s1", "title": "Release", "content": "Revenue was $2.43 billion. Costs were 800 thousand dollars."}],
+      "answer": "Revenue was $2.4 billion. Revenue was 2,430 million dollars. Revenue was $2.6 billion. Revenue was \u20ac2.43 billion. Costs were $0.8 million."
+    },
+    {
+      "id": "trailing-zero-equality",
+      "sources": [{"id": "s1", "title": "Source", "content": "The ratio is 0.50 and the limit is 1,000."}],
+      "answer": "The ratio is 0.5. The limit is 1000. The limit is 1,001."
+    },
+    {
+      "id": "negation-flips-and-clauses",
+      "sources": [
+        {"id": "s1", "title": "Policy", "content": "Guidance was not provided, but revenue grew. Patients with kidney disease should avoid this drug. The service can\u2019t be used offline."}
+      ],
+      "answer": "Guidance was provided. Revenue grew. Patients with kidney disease can take this drug. The service can be used offline. The service can\u2019t be used offline."
+    },
+    {
+      "id": "value-absent-from-passage",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue grew strongly this year."}],
+      "answer": "Revenue grew 40% this year."
+    },
+    {
+      "id": "rubric-statuses-1-5",
+      "sources": [
+        {"id": "fin", "title": "Earnings", "content": "Northstar reported revenue of $2.4 billion. Operating margin was 18.5%. Full-year guidance was not provided."},
+        {"id": "other", "title": "Memo", "content": "The office moved to Denver in March 2024."}
+      ],
+      "answer": "Northstar reported revenue of $2.4 billion. Operating margin was 21%. Full-year guidance was not provided. The office moved to Boston.",
+      "rubric": {
+        "id": "r",
+        "scale": "1-5",
+        "criteria": [
+          {"id": "revenue", "name": "Revenue", "description": "Report revenue exactly.", "expectedOutcome": "Revenue of $2.4 billion", "weight": 3},
+          {"id": "margin", "name": "Operating margin", "description": "Report operating margin exactly as stated.", "expectedOutcome": "Operating margin of 18.5%", "weight": 2},
+          {"id": "guidance", "name": "Guidance", "description": "State whether full-year guidance was provided.", "weight": 2},
+          {"id": "no-forecast", "name": "No forecast", "description": "Do not forecast future revenue growth.", "weight": 1},
+          {"id": "office", "name": "Office location", "description": "State where the office moved.", "weight": 1, "evidenceSourceIds": ["fin"]},
+          {"id": "headcount", "name": "Headcount", "description": "State the number of employees.", "weight": 1}
+        ]
+      }
+    },
+    {
+      "id": "rubric-pass-fail-and-forecast-violation",
+      "sources": [{"id": "s1", "title": "Earnings", "content": "Revenue was $2.4 billion."}],
+      "answer": "Revenue was $2.4 billion. Revenue growth will continue next year.",
+      "rubric": {
+        "scale": "pass_fail",
+        "criteria": [
+          {"id": "revenue", "name": "Revenue", "description": "Report revenue.", "expectedOutcome": "Revenue was $2.4 billion", "weight": 1},
+          {"id": "no-forecast", "name": "No forecast", "description": "Do not forecast revenue growth next year.", "weight": 1},
+          {"id": "bad-weight", "name": "Broken", "description": "Report revenue.", "weight": -2}
+        ]
+      }
+    },
+    {
+      "id": "rubric-1-10-unsupported-and-empty",
+      "sources": [],
+      "answer": "Revenue was $2.4 billion.",
+      "rubric": {
+        "scale": "1-10",
+        "criteria": [{"id": "revenue", "name": "Revenue", "description": "Report revenue.", "weight": 4}]
+      }
     }
   ],
   "rubrics": [
