@@ -58,6 +58,20 @@ export function Button({ variant = "secondary", large, icon, loading, children, 
   );
 }
 
+/* BrandMark: a rubric of three score bars with a check badge. Colors come from CSS tokens only. */
+export function BrandMark({ size = 36 }: { size?: number }) {
+  return (
+    <svg className="brand-mark" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+      <rect className="brand-mark__bg" width="64" height="64" rx="14" />
+      <rect className="brand-mark__bar" x="14" y="16" width="24" height="6" rx="3" />
+      <rect className="brand-mark__bar" x="14" y="28" width="30" height="6" rx="3" />
+      <rect className="brand-mark__bar" x="14" y="40" width="16" height="6" rx="3" />
+      <circle className="brand-mark__badge" cx="46" cy="46" r="10" />
+      <path className="brand-mark__check" d="M41 46.5l3.5 3.5 6.5-7.5" fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 /* StatusPill: semantic color is only ever used with an icon and a text label. */
 export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode }) {
   const Icon = toneIcon[tone];

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>RubricCheck</title>
+  <style>
+    :root { --primary: #4F46E5; --accent: #22D3EE; --on-primary: #FFFFFF; }
+  </style>
+  <rect width="64" height="64" rx="14" fill="var(--primary)"/>
+  <rect x="14" y="16" width="24" height="6" rx="3" fill="var(--on-primary)"/>
+  <rect x="14" y="28" width="30" height="6" rx="3" fill="var(--on-primary)"/>
+  <rect x="14" y="40" width="16" height="6" rx="3" fill="var(--on-primary)"/>
+  <circle cx="46" cy="46" r="10" fill="var(--accent)"/>
+  <path d="M41 46.5l3.5 3.5 6.5-7.5" fill="none" stroke="var(--primary)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

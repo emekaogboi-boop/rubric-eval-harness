@@ -12,7 +12,6 @@ import {
   Play,
   Plus,
   RotateCcw,
-  ShieldCheck,
   Trash2,
   WandSparkles,
 } from "lucide-react";
@@ -20,10 +19,12 @@ import { evaluateAnswer, lintRubric } from "@/lib/engine";
 import { evaluationSuites } from "@/lib/presets";
 import { redactSecrets } from "@/lib/redact";
 import { buildHtmlReport, buildJsonReport, type ReportInput } from "@/lib/report";
-import type { EvaluationRubric, RubricCriterion, RubricScale, SourceDocument } from "@/lib/types";
+import type { EvaluationRubric, JudgeTrust, RubricCriterion, RubricScale, SourceDocument } from "@/lib/types";
+import { JudgeTrustPanel } from "./components/judge-trust-panel";
 import { ResultsDashboard, type RunRecord, type RunResult } from "./components/results-dashboard";
 import { ThemeToggle } from "./components/theme-toggle";
 import {
+  BrandMark,
   Button,
   Card,
   Disclosure,
@@ -111,6 +112,7 @@ export default function Home() {
   const [history, setHistory] = useState<RunRecord[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [judgeTrust, setJudgeTrust] = useState<JudgeTrust | null>(null);
   const tabBase = useId();
 
   useEffect(() => {
@@ -210,6 +212,27 @@ export default function Home() {
         return { ...current, criteria, totalWeight: criteria.reduce((total, criterion) => total + criterion.weight, 0) };
       });
       setNotice("Criterion weights normalized and the declared total updated.");
+      return;
+    }
+    if (warning.code === "duplicate_criterion_id") {
+      setRubric((current) => {
+        const taken = new Set(current.criteria.map((criterion) => criterion.id));
+        let seen = false;
+        const criteria = current.criteria.map((criterion) => {
+          if (criterion.id !== warning.criterionIds[0]) return criterion;
+          if (!seen) {
+            seen = true;
+            return criterion;
+          }
+          let suffix = 2;
+          while (taken.has(`${criterion.id}-${suffix}`)) suffix += 1;
+          const id = `${criterion.id}-${suffix}`;
+          taken.add(id);
+          return { ...criterion, id };
+        });
+        return { ...current, criteria };
+      });
+      setNotice("Duplicate criterion IDs renamed so every criterion is scored on its own.");
       return;
     }
     const rewrite = lint.rewrites.find((item) => item.criterionId === warning.criterionIds[0]);
@@ -354,7 +377,7 @@ export default function Home() {
       <header className="app-header">
         <div className="app-header__inner">
           <div className="brand">
-            <span className="brand__mark" aria-hidden="true"><ShieldCheck size={20} /></span>
+            <span className="brand__mark" aria-hidden="true"><BrandMark /></span>
             <div>
               <h1 className="brand__title">RubricCheck</h1>
               <p className="brand__subtitle">Score AI answers against your rubric and your sources.</p>
@@ -664,7 +687,12 @@ export default function Home() {
           activeIndex={activeIndex}
           onActiveChange={setActiveIndex}
           history={history}
+          judgeTrust={judgeTrust}
         />
+
+        <div className="shell__wide">
+          <JudgeTrustPanel onAnalyzed={setJudgeTrust} />
+        </div>
       </main>
 
       <footer className="footer">

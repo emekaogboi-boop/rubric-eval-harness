@@ -60,6 +60,9 @@ export function buildJsonReport(input: ReportInput, secrets: Array<string | unde
         rubric: output.evaluation.rubricScore,
         claimVerification: output.evaluation.claimVerificationScore,
       },
+      evaluationMode: output.evaluation.evaluationMode,
+      scoreProvenance: output.evaluation.scoreProvenance,
+      ...(output.evaluation.modelJudge ? { modelJudge: output.evaluation.modelJudge } : {}),
       criteria: output.evaluation.criteria,
       claims: output.evaluation.claims,
     })),
@@ -96,6 +99,11 @@ export function buildHtmlReport(input: ReportInput, secrets: Array<string | unde
         .join("");
       return `<section><h2>${clean(output.label)} <small>${clean(output.modelName)}</small></h2>
 <p>Overall quality <strong>${evaluation.overallQualityScore} / 100</strong> · Rubric score <strong>${score(evaluation.rubricScore)}</strong> · Claim verification <strong>${evaluation.claimVerificationScore} / 100</strong></p>
+<p><small>Evaluation mode: ${evaluation.evaluationMode}. Every score above is deterministic and computed offline from the supplied evidence.</small></p>${
+        evaluation.modelJudge
+          ? `<p><small>Model-judge metadata (advisory, not part of any score): ${clean(evaluation.modelJudge.provider)} / ${clean(evaluation.modelJudge.model)}${evaluation.modelJudge.score === undefined ? "" : `, reported score ${evaluation.modelJudge.score}`}.</small></p>`
+          : ""
+      }
 ${criteria ? `<h3>Criterion scorecard</h3><table><thead><tr><th>Criterion</th><th>Weight</th><th>Score</th><th>Status</th><th>Why</th></tr></thead><tbody>${criteria}</tbody></table>` : ""}
 <h3>Claim evidence trace</h3>${claims ? `<ul>${claims}</ul>` : "<p>No claims were found in this output.</p>"}</section>`;
     })

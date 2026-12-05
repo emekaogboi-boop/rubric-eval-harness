@@ -2,15 +2,20 @@ import type {
   ClaimAssessment,
   CriterionEvaluation,
   CriterionStatus,
+  EvaluationMode,
   EvaluationRubric,
   EvidenceStatus,
   EvidenceTrace,
   JudgeTrust,
+  ModelJudgeMetadata,
+  ModelJudgeRecord,
   QuantityCheck,
   QuantityKind,
   RubricCriterion,
   RubricDoctorReport,
   RubricDoctorWarning,
+  ScoreProvenance,
+  ScoreProvenanceMap,
   SourceDocument,
 } from "./types";
 
@@ -153,12 +158,26 @@ export const RUBRIC_SCORE_WEIGHT = 0.6;
 export const CLAIM_SCORE_WEIGHT = 0.4;
 const satisfiedThreshold = 0.75;
 
+const DETERMINISTIC_PROVENANCE: ScoreProvenance = "deterministic_evidence";
+const EVALUATION_MODES: readonly EvaluationMode[] = ["deterministic", "model_judge"];
+
+export interface EvaluationOptions {
+  /** Defaults to "deterministic". Scores never depend on the mode. */
+  mode?: EvaluationMode;
+  /** Required with mode "model_judge" and rejected otherwise. Reported beside the scores, never blended in. */
+  modelJudge?: ModelJudgeMetadata | null;
+}
+
 export interface JudgeScore {
   judgeId: string;
   itemId: string;
   score: number;
   runId?: string;
   position?: "A" | "B";
+  /** Names one repeated trial. Lets the same judge score the same item and position more than once. */
+  trialId?: string;
+  /** Which position was shown first in this trial's crossover. Requires `position`. */
+  order?: "AB" | "BA";
 }
 
 export interface EngineEvaluation {
@@ -169,6 +188,11 @@ export interface EngineEvaluation {
   /** Weighted per-criterion rubric score from 0 to 100, or null without scorable criteria. */
   rubricScore: number | null;
   overallQualityScore: number;
+  evaluationMode: EvaluationMode;
+  /** Labels where each score came from. Every engine score is deterministic and offline. */
+  scoreProvenance: ScoreProvenanceMap;
+  /** Present only in "model_judge" mode. Advisory metadata that no score uses. */
+  modelJudge?: ModelJudgeRecord;
 }
 
 interface Quantity {
@@ -204,8 +228,29 @@ function warning(
   };
 }
 
-function rewriteDescription(description: string): string {
-  let improved = description;
+/** A "do not ..." clause built from what this criterion actually asks for. */
+function negativeConstraintClause(criterion: RubricCriterion): string {
+  const expected = typeof criterion.expectedOutcome === "string" ? criterion.expectedOutcome : "";
+  const text = [criterion.name ?? "", criterion.description ?? "", expected].join(" ");
+  const { quantities, masked } = extractQuantities(text);
+  const values = [...new Set(quantities.map((quantity) => quantity.raw))].slice(0, 3);
+  const vagueWords = new Set(vagueTerms.filter((term) => !term.includes(" ")));
+  const terms = criterionTerms(masked)
+    .filter((term) => !vagueWords.has(term))
+    .slice(0, 3);
+  const allowed = Array.isArray(criterion.evidenceSourceIds)
+    ? criterion.evidenceSourceIds.filter((id) => typeof id === "string")
+    : [];
+  const scope = allowed.length ? `sources ${allowed.join(", ")}` : "the supplied sources";
+  if (values.length) return `do not change or contradict ${values.join(", ")} as stated in ${scope}`;
+  if (terms.length) {
+    return `do not make claims about ${terms.map((term) => `"${term}"`).join(", ")} that ${scope} do not support`;
+  }
+  return "do not add unsupported claims or contradict the supplied requirements";
+}
+
+function rewriteDescription(criterion: RubricCriterion): string {
+  let improved = criterion.description ?? "";
   const replacements: Array<[RegExp, string]> = [
     [/\bgood\b/gi, "meets the stated requirement"],
     [/\bclear\b/gi, "states the required information directly"],
@@ -220,7 +265,7 @@ function rewriteDescription(description: string): string {
     improved = improved.replace(pattern, replacement);
   }
   if (!negativeConstraintPattern.test(improved)) {
-    improved = `${improved.trim().replace(/[. ]+$/, "")}; do not add unsupported claims or contradict the supplied requirements.`;
+    improved = `${improved.trim().replace(/[. ]+$/, "")}; ${negativeConstraintClause(criterion)}.`;
   }
   return improved;
 }
@@ -228,17 +273,15 @@ function rewriteDescription(description: string): string {
 export function lintRubric(rubric: EvaluationRubric): RubricDoctorReport {
   const warnings: RubricDoctorWarning[] = [];
   const rewrites: RubricDoctorReport["rewrites"] = [];
-  const seenIds = new Set<string>();
-  const invalidWeightIds: string[] = [];
+  const idCounts = new Map<string, number>();
+  let invalidWeightIds: string[] = [];
   let totalWeight = 0;
 
   for (const criterion of rubric.criteria) {
-    if (seenIds.has(criterion.id)) {
-      invalidWeightIds.push(criterion.id);
-    }
-    seenIds.add(criterion.id);
+    const criterionId = criterion.id == null ? "" : String(criterion.id);
+    idCounts.set(criterionId, (idCounts.get(criterionId) ?? 0) + 1);
     if (!Number.isFinite(criterion.weight) || criterion.weight <= 0) {
-      invalidWeightIds.push(criterion.id);
+      invalidWeightIds.push(criterionId);
     } else {
       totalWeight += criterion.weight;
     }
@@ -248,20 +291,20 @@ export function lintRubric(rubric: EvaluationRubric): RubricDoctorReport {
       new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text),
     );
     if (matched.length) {
-      const improved = rewriteDescription(criterion.description);
+      const improved = rewriteDescription(criterion);
       warnings.push(
         warning(
-          `vague-${criterion.id}`,
+          `vague-${criterionId}`,
           "vague_language",
           "high",
           `Criterion "${criterion.name}" uses subjective wording: ${matched.join(", ")}.`,
-          [criterion.id],
+          [criterionId],
           "Replace subjective terms with an observable action, value, or test result.",
           matched.join(", "),
         ),
       );
       rewrites.push({
-        criterionId: criterion.id,
+        criterionId,
         original: criterion.description,
         improved,
         reason: "The rewrite replaces vague language with observable requirements and an explicit constraint.",
@@ -269,46 +312,60 @@ export function lintRubric(rubric: EvaluationRubric): RubricDoctorReport {
     }
 
     if (!negativeConstraintPattern.test(text)) {
+      const clause = negativeConstraintClause(criterion);
       warnings.push(
         warning(
-          `negative-${criterion.id}`,
+          `negative-${criterionId}`,
           "missing_negative_constraint",
           "medium",
           `Criterion "${criterion.name}" does not state what the response must avoid.`,
-          [criterion.id],
-          "Add a relevant prohibition, such as not inventing facts or contradicting the source.",
+          [criterionId],
+          `Add a prohibition tied to this criterion, for example: ${clause}.`,
         ),
       );
       if (!matched.length) {
         rewrites.push({
-          criterionId: criterion.id,
+          criterionId,
           original: criterion.description,
-          improved: rewriteDescription(criterion.description),
-          reason: "The rewrite adds a relevant negative constraint.",
+          improved: rewriteDescription(criterion),
+          reason: `The rewrite adds a negative constraint drawn from this criterion: ${clause}.`,
         });
       }
     }
   }
 
+  for (const [duplicateId, count] of idCounts) {
+    if (count > 1) {
+      warnings.push(
+        warning(
+          `duplicate-id-${duplicateId}`,
+          "duplicate_criterion_id",
+          "high",
+          `Criterion ID "${duplicateId}" is used by ${count} criteria, so their scores cannot be told apart.`,
+          [duplicateId],
+          `Give each criterion that uses the ID "${duplicateId}" its own unique ID.`,
+        ),
+      );
+    }
+  }
+
   const declaredWeight = rubric.totalWeight ?? undefined;
-  if (
-    invalidWeightIds.length ||
-    (declaredWeight !== undefined && Math.abs(totalWeight - declaredWeight) > 1e-9)
-  ) {
-    const ids = [...new Set(invalidWeightIds)];
+  const mismatched = declaredWeight !== undefined && Math.abs(totalWeight - declaredWeight) > 1e-9;
+  if (invalidWeightIds.length || mismatched) {
+    invalidWeightIds = [...new Set(invalidWeightIds)];
+    const messages: string[] = [];
+    const fixes: string[] = [];
+    if (invalidWeightIds.length) {
+      const listed = invalidWeightIds.map((id) => `"${id}"`).join(", ");
+      messages.push(`Criteria with a missing, non-finite, or non-positive weight: ${listed}.`);
+      fixes.push("Give every listed criterion a finite positive weight.");
+    }
+    if (mismatched) {
+      messages.push(`Criterion weights total ${totalWeight}, but the rubric declares ${declaredWeight}.`);
+      fixes.push(`Adjust the criterion weights so they sum to ${declaredWeight}.`);
+    }
     warnings.push(
-      warning(
-        "weight-mismatch",
-        "weight_mismatch",
-        "high",
-        declaredWeight === undefined
-          ? "Criterion weights must be unique, finite, positive values."
-          : `Criterion weights total ${totalWeight}, but the rubric declares ${declaredWeight}.`,
-        ids,
-        declaredWeight === undefined
-          ? "Give every criterion a unique ID and a finite positive weight."
-          : `Adjust the criterion weights so they sum to ${declaredWeight}.`,
-      ),
+      warning("weight-mismatch", "weight_mismatch", "high", messages.join(" "), invalidWeightIds, fixes.join(" ")),
     );
   }
 
@@ -761,6 +818,26 @@ function checkExpected(expected: Quantity, claims: ClaimAssessment[]): ExpectedC
     : { outcome: "conflict", found: conflictingValue };
 }
 
+function hasNegation(text: string): boolean {
+  return tokenize(text).some((token) => isNegationToken(token) || token === "avoid");
+}
+
+/**
+ * True when a clause that carries the prohibited terms is not itself negated. A "not" in an
+ * unrelated clause must not excuse the clause that makes the prohibited statement. When the
+ * terms are spread over several clauses, no single clause qualifies and the whole claim is judged.
+ */
+function assertsProhibited(claim: string, topicTerms: string[]): boolean {
+  const needed = Math.min(2, topicTerms.length);
+  const scoped = claim
+    .split(clauseSplitPattern)
+    .filter((clause) => {
+      const roots = stemSet(clause);
+      return topicTerms.filter((term) => roots.has(stem(term))).length >= needed;
+    });
+  return (scoped.length ? scoped : [claim]).some((clause) => !hasNegation(clause));
+}
+
 function evaluateCriterion(
   criterion: RubricCriterion,
   claims: ClaimAssessment[],
@@ -806,9 +883,7 @@ function evaluateCriterion(
   const relevantIds = relevant.map((claim) => claim.claimId);
 
   if (isProhibition) {
-    const violations = relevant.filter(
-      (claim) => !tokenize(claim.claim).some((token) => isNegationToken(token) || token === "avoid"),
-    );
+    const violations = relevant.filter((claim) => assertsProhibited(claim.claim, topicTerms));
     if (violations.length) {
       const ids = violations.map((claim) => claim.claimId);
       return failed(`Claim ${ids.join(", ")} asserts content this criterion prohibits.`, ids);
@@ -922,16 +997,68 @@ export function evaluateRubric(
       supportingEvidence: outcome.supportingEvidence,
       missingEvidence: outcome.missingEvidence,
       relevantClaimIds: outcome.relevantClaimIds,
+      provenance: DETERMINISTIC_PROVENANCE,
     };
   });
   return { criteria, rubricScore: totalWeight > 0 ? roundHalfUp(points) : null };
+}
+
+export function resolveEvaluationMode(
+  mode: unknown,
+  modelJudge: unknown,
+): { mode: EvaluationMode; modelJudge?: ModelJudgeRecord } {
+  const resolved = mode ?? "deterministic";
+  if (!EVALUATION_MODES.includes(resolved as EvaluationMode)) {
+    throw new Error("Evaluation mode must be deterministic or model_judge.");
+  }
+  if (resolved === "deterministic") {
+    if (modelJudge != null) throw new Error("modelJudge metadata requires evaluationMode model_judge.");
+    return { mode: "deterministic" };
+  }
+  if (modelJudge == null || typeof modelJudge !== "object" || Array.isArray(modelJudge)) {
+    throw new Error("evaluationMode model_judge requires modelJudge metadata.");
+  }
+  const input = modelJudge as Record<string, unknown>;
+  const text = (field: "provider" | "model") => {
+    const value = input[field];
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error(`modelJudge.${field} must be a non-empty string.`);
+    }
+    return value.trim();
+  };
+  const optionalText = (field: "promptVersion" | "rationale") => {
+    const value = input[field];
+    if (value == null) return undefined;
+    if (typeof value !== "string") throw new Error(`modelJudge.${field} must be a string.`);
+    return value;
+  };
+  const score = input.score;
+  if (score != null && (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > 100)) {
+    throw new Error("modelJudge.score must be a number from 0 to 100.");
+  }
+  const promptVersion = optionalText("promptVersion");
+  const rationale = optionalText("rationale");
+  return {
+    mode: "model_judge",
+    modelJudge: {
+      provider: text("provider"),
+      model: text("model"),
+      ...(promptVersion === undefined ? {} : { promptVersion }),
+      ...(rationale === undefined ? {} : { rationale }),
+      ...(score == null ? {} : { score: score as number }),
+      provenance: "model_judge",
+      affectsScore: false,
+    },
+  };
 }
 
 export function evaluateAnswer(
   answer: string,
   sources: SourceDocument[],
   rubric?: EvaluationRubric,
+  options: EvaluationOptions = {},
 ): EngineEvaluation {
+  const { mode, modelJudge } = resolveEvaluationMode(options?.mode, options?.modelJudge);
   const claims = assessClaims(answer, sources);
   const claimVerificationScore = calculateClaimVerificationScore(claims);
   const { criteria, rubricScore } = rubric?.criteria?.length
@@ -946,6 +1073,13 @@ export function evaluateAnswer(
       rubricScore === null
         ? claimVerificationScore
         : roundHalfUp(RUBRIC_SCORE_WEIGHT * rubricScore + CLAIM_SCORE_WEIGHT * claimVerificationScore),
+    evaluationMode: mode,
+    scoreProvenance: {
+      claimVerificationScore: DETERMINISTIC_PROVENANCE,
+      rubricScore: DETERMINISTIC_PROVENANCE,
+      overallQualityScore: DETERMINISTIC_PROVENANCE,
+    },
+    ...(modelJudge ? { modelJudge } : {}),
   };
 }
 
@@ -1009,6 +1143,8 @@ interface ValidJudgeScore {
   itemId: string;
   runId: string;
   position: "A" | "B" | null;
+  trialId: string | null;
+  order: "AB" | "BA" | null;
   score: number;
 }
 
@@ -1032,6 +1168,14 @@ function validateJudgeScores(
       throw new Error(`Judge score at index ${index} has position ${JSON.stringify(entry.position)}; use "A" or "B".`);
     }
     const position = (entry.position as "A" | "B" | undefined) ?? null;
+    const trialId = entry.trialId === undefined ? null : requireId(entry.trialId, "trialId", index);
+    if (entry.order !== undefined && entry.order !== "AB" && entry.order !== "BA") {
+      throw new Error(`Judge score at index ${index} has order ${JSON.stringify(entry.order)}; use "AB" or "BA".`);
+    }
+    const order = (entry.order as "AB" | "BA" | undefined) ?? null;
+    if (order !== null && position === null) {
+      throw new Error(`Judge score at index ${index} sets an order without a position.`);
+    }
     const score = entry.score;
     if (score === undefined || score === null) {
       throw new Error(`Judge score at index ${index} is missing a score.`);
@@ -1044,15 +1188,16 @@ function validateJudgeScores(
         `Judge score at index ${index} is ${score}, outside the allowed range ${range.min} to ${range.max}.`,
       );
     }
-    const key = JSON.stringify([judgeId, itemId, runId, position]);
+    const key = JSON.stringify([judgeId, itemId, runId, position, trialId]);
     const first = seen.get(key);
     if (first !== undefined) {
+      const trial = trialId === null ? "" : `, trial ${trialId}`;
       throw new Error(
-        `Judge score at index ${index} duplicates index ${first} (judge ${judgeId}, item ${itemId}, run ${runId}, position ${position ?? "none"}).`,
+        `Judge score at index ${index} duplicates index ${first} (judge ${judgeId}, item ${itemId}, run ${runId}, position ${position ?? "none"}${trial}).`,
       );
     }
     seen.set(key, index);
-    return { judgeId, itemId, runId, position, score };
+    return { judgeId, itemId, runId, position, trialId, order, score };
   });
 }
 
@@ -1081,29 +1226,43 @@ function weightedKappa(
 }
 
 function analyzePositionBias(entries: ValidJudgeScore[]): JudgeTrust["positionBias"] {
-  const groups = new Map<string, { item: ValidJudgeScore; a?: number; b?: number }>();
+  // Repeated trials of one (item, judge) are averaged per position first, so they count as one pair.
+  const groups = new Map<
+    string,
+    { itemId: string; judgeId: string; a: number[]; b: number[]; orders: Array<"AB" | "BA" | null> }
+  >();
   let tagged = 0;
   for (const entry of entries) {
     if (entry.position === null) continue;
     tagged += 1;
-    const key = JSON.stringify([entry.itemId, entry.judgeId, entry.runId]);
-    const group = groups.get(key) ?? { item: entry };
-    if (entry.position === "A") group.a = entry.score;
-    else group.b = entry.score;
+    const key = JSON.stringify([entry.itemId, entry.judgeId]);
+    const group = groups.get(key) ?? { itemId: entry.itemId, judgeId: entry.judgeId, a: [], b: [], orders: [] };
+    (entry.position === "A" ? group.a : group.b).push(entry.score);
+    group.orders.push(entry.order);
     groups.set(key, group);
   }
-  const trials = [...groups.values()]
-    .filter((group) => group.a !== undefined && group.b !== undefined)
-    .map((group) => ({
-      itemId: group.item.itemId,
-      judgeId: group.item.judgeId,
-      runId: group.item.runId,
-      scoreA: group.a as number,
-      scoreB: group.b as number,
-      delta: (group.a as number) - (group.b as number),
-    }));
-  const deltas = trials.map((trial) => trial.delta);
+  const complete = [...groups.values()].filter((group) => group.a.length > 0 && group.b.length > 0);
+  const orderCounts = { AB: 0, BA: 0, unspecified: 0 };
+  let observationCount = 0;
+  const deltas: number[] = [];
+  const units = complete.map((group) => {
+    const meanA = orderedSum(group.a) / group.a.length;
+    const meanB = orderedSum(group.b) / group.b.length;
+    deltas.push(meanA - meanB);
+    observationCount += group.a.length + group.b.length;
+    for (const order of group.orders) orderCounts[order ?? "unspecified"] += 1;
+    return {
+      itemId: group.itemId,
+      judgeId: group.judgeId,
+      scoreA: roundTo(meanA, 10000),
+      scoreB: roundTo(meanB, 10000),
+      countA: group.a.length,
+      countB: group.b.length,
+      delta: roundTo(meanA - meanB, 10000),
+    };
+  });
   const count = deltas.length;
+  const itemCount = new Set(units.map((unit) => unit.itemId)).size;
   const mean = count > 0 ? orderedSum(deltas) / count : null;
   const deviation =
     mean !== null && count >= 2
@@ -1111,7 +1270,7 @@ function analyzePositionBias(entries: ValidJudgeScore[]): JudgeTrust["positionBi
       : null;
   let confidenceInterval: JudgeTrust["positionBias"]["confidenceInterval"] = null;
   let significant: boolean | null = null;
-  if (mean !== null && deviation !== null && count >= MIN_INTERVAL_PAIRS) {
+  if (mean !== null && deviation !== null && count >= MIN_INTERVAL_PAIRS && itemCount >= MIN_INTERVAL_PAIRS) {
     const margin = (tCritical95(count - 1) * deviation) / Math.sqrt(count);
     const lower = mean - margin;
     const upper = mean + margin;
@@ -1124,8 +1283,11 @@ function analyzePositionBias(entries: ValidJudgeScore[]): JudgeTrust["positionBi
   }
   return {
     sampleSize: count,
-    unpairedCount: tagged - count * 2,
-    trials,
+    itemCount,
+    observationCount,
+    unpairedCount: tagged - observationCount,
+    orderCounts,
+    units,
     meanDelta: mean === null ? null : roundTo(mean, 10000),
     standardDeviation: deviation === null ? null : roundTo(deviation, 10000),
     confidenceInterval,
@@ -1137,13 +1299,23 @@ export function analyzeJudgeTrust(scores: JudgeScore[], options: JudgeTrustOptio
   const { range, tolerance } = resolveJudgeOptions(options);
   const entries = validateJudgeScores(scores, range);
 
-  const cells = new Map<string, ValidJudgeScore[]>();
+  // A judge who scored the same cell more than once (distinct trialIds) counts once, by mean score.
+  const rawCells = new Map<string, Map<string, number[]>>();
   for (const entry of entries) {
     const key = JSON.stringify([entry.itemId, entry.runId, entry.position]);
-    const cell = cells.get(key) ?? [];
-    cell.push(entry);
-    cells.set(key, cell);
+    const byJudge = rawCells.get(key) ?? new Map<string, number[]>();
+    const scoresForJudge = byJudge.get(entry.judgeId) ?? [];
+    scoresForJudge.push(entry.score);
+    byJudge.set(entry.judgeId, scoresForJudge);
+    rawCells.set(key, byJudge);
   }
+  let averaged = 0;
+  const cells = [...rawCells.values()].map((byJudge) =>
+    [...byJudge.entries()].map(([judgeId, values]) => {
+      averaged += values.length - 1;
+      return { judgeId, score: orderedSum(values) / values.length, scoreCount: values.length };
+    }),
+  );
   const judgeIds = [...new Set(entries.map((entry) => entry.judgeId))];
   const runCount = new Set(entries.map((entry) => entry.runId)).size;
 
@@ -1154,9 +1326,9 @@ export function analyzeJudgeTrust(scores: JudgeScore[], options: JudgeTrustOptio
   let unmatched = 0;
   const cellVariances: number[] = [];
   const kappaPairs: Array<[number, number]> = [];
-  for (const cell of cells.values()) {
+  for (const cell of cells) {
     if (cell.length < 2) {
-      unmatched += cell.length;
+      unmatched += orderedSum(cell.map((entry) => entry.scoreCount));
       continue;
     }
     sampleSize += 1;
@@ -1189,17 +1361,22 @@ export function analyzeJudgeTrust(scores: JudgeScore[], options: JudgeTrustOptio
     kappaReason = `Cohen's kappa needs exactly 2 judges; found ${judgeIds.length}.`;
   } else if (comparisons < MIN_KAPPA_COMPARISONS) {
     kappaReason = `Weighted kappa needs at least ${MIN_KAPPA_COMPARISONS} paired comparisons; found ${comparisons}.`;
-  } else if (entries.some((entry) => !Number.isInteger(entry.score))) {
+  } else if (
+    entries.some((entry) => !Number.isInteger(entry.score)) ||
+    kappaPairs.some((pair) => !Number.isInteger(pair[0]) || !Number.isInteger(pair[1]))
+  ) {
     kappaReason = "Weighted kappa needs whole-number scores.";
   } else {
     ({ kappa, reason: kappaReason } = weightedKappa(kappaPairs));
   }
 
   const positionBias = analyzePositionBias(entries);
-  const biasReason =
-    positionBias.confidenceInterval === null
-      ? `A confidence interval needs at least ${MIN_INTERVAL_PAIRS} complete position A/B pairs; found ${positionBias.sampleSize}.`
-      : null;
+  let biasReason: string | null = null;
+  if (positionBias.sampleSize < MIN_INTERVAL_PAIRS) {
+    biasReason = `A confidence interval needs at least ${MIN_INTERVAL_PAIRS} independent (item, judge) position A/B pairs; found ${positionBias.sampleSize}.`;
+  } else if (positionBias.itemCount < MIN_INTERVAL_PAIRS) {
+    biasReason = `A confidence interval needs pairs from at least ${MIN_INTERVAL_PAIRS} distinct items; found ${positionBias.itemCount}.`;
+  }
 
   const limitations: string[] = [];
   if (unmatched > 0) {
@@ -1207,9 +1384,29 @@ export function analyzeJudgeTrust(scores: JudgeScore[], options: JudgeTrustOptio
       `${unmatched} score(s) had no other judge on the same item, run, and position and were left out of agreement.`,
     );
   }
+  if (averaged > 0) {
+    limitations.push(
+      `${averaged} repeated score(s) from the same judge were averaged within their item/run/position cell before agreement was computed.`,
+    );
+  }
   if (positionBias.unpairedCount > 0) {
     limitations.push(
-      `${positionBias.unpairedCount} position-tagged score(s) had no counterpart in the other position and were left out of the bias trials.`,
+      `${positionBias.unpairedCount} position-tagged score(s) had no counterpart in the other position and were left out of the bias pairs.`,
+    );
+  }
+  if (positionBias.observationCount > positionBias.sampleSize * 2) {
+    limitations.push(
+      `${positionBias.observationCount} position-tagged scores were averaged into ${positionBias.sampleSize} (item, judge) pair(s); repeated trials count once.`,
+    );
+  }
+  if (positionBias.sampleSize > positionBias.itemCount) {
+    limitations.push(
+      "Several judges scored the same item, so their position pairs are correlated; treat the bias interval as approximate.",
+    );
+  }
+  if (positionBias.orderCounts.AB > 0 !== (positionBias.orderCounts.BA > 0)) {
+    limitations.push(
+      "Every trial with a recorded order used the same A/B order, so a position effect cannot be separated from an order effect.",
     );
   }
   if (sampleSize > 0 && sampleSize < SMALL_SAMPLE_CELLS) {
@@ -1221,9 +1418,6 @@ export function analyzeJudgeTrust(scores: JudgeScore[], options: JudgeTrustOptio
     limitations.push(
       "Comparisons that share an item, run, or judge are treated as independent, so agreement figures are descriptive.",
     );
-  }
-  if (positionBias.confidenceInterval !== null) {
-    limitations.push("The position-bias interval treats each item/judge/run pair as an independent trial.");
   }
 
   const percent = (count: number) => roundHalfUp((count / comparisons) * 100);

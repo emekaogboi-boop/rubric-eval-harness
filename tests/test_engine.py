@@ -6,6 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from benchmarks.run_benchmark import (
+    ParityMismatch,
     TypeScriptUnavailable,
     build_payload,
     compare_engines,
@@ -14,6 +15,7 @@ from benchmarks.run_benchmark import (
     load_cases,
     run_python,
     run_typescript,
+    validate_parity_shape,
 )
 from cli.evaluate import (
     EXIT_BELOW_THRESHOLD,
@@ -25,6 +27,7 @@ from cli.evaluate import (
 from engine.evaluator import (
     analyze_judge_trust,
     assess_claims,
+    evaluate_answer,
     evaluate_suite,
     lint_rubric,
     render_html_report,
@@ -51,6 +54,107 @@ class RubricDoctorTests(unittest.TestCase):
         self.assertIn("missing_negative_constraint", codes)
         self.assertIn("weight_mismatch", codes)
         self.assertIn("do not", report["rewrites"][0]["improved"])
+
+    def warnings_by_code(self, rubric):
+        grouped = {}
+        for warning in lint_rubric(rubric)["warnings"]:
+            grouped.setdefault(warning["code"], []).append(warning)
+        return grouped
+
+    def test_duplicate_ids_are_reported_apart_from_weight_errors(self):
+        grouped = self.warnings_by_code(
+            {
+                "totalWeight": 3,
+                "criteria": [
+                    {"id": "dup", "name": "A", "description": "Never guess.", "weight": 1},
+                    {"id": "dup", "name": "B", "description": "Never guess.", "weight": 1},
+                    {"id": "dup", "name": "C", "description": "Never guess.", "weight": 1},
+                ],
+            }
+        )
+        self.assertEqual(list(grouped), ["duplicate_criterion_id"])
+        duplicate = grouped["duplicate_criterion_id"][0]
+        self.assertEqual(duplicate["criterionIds"], ["dup"])
+        self.assertIn("3 criteria", duplicate["message"])
+
+    def test_invalid_weights_do_not_look_like_duplicate_ids(self):
+        grouped = self.warnings_by_code(
+            {
+                "criteria": [
+                    {"id": "a", "name": "A", "description": "Never guess.", "weight": 1},
+                    {"id": "b", "name": "B", "description": "Never guess.", "weight": -1},
+                    {"id": "c", "name": "C", "description": "Never guess."},
+                ]
+            }
+        )
+        self.assertEqual(list(grouped), ["weight_mismatch"])
+        self.assertEqual(grouped["weight_mismatch"][0]["criterionIds"], ["b", "c"])
+        self.assertNotIn("unique", grouped["weight_mismatch"][0]["suggestedFix"])
+
+    def test_duplicate_ids_and_bad_weights_each_get_their_own_warning(self):
+        grouped = self.warnings_by_code(
+            {
+                "totalWeight": 4,
+                "criteria": [
+                    {"id": "a", "name": "A", "description": "Never guess.", "weight": 2},
+                    {"id": "a", "name": "B", "description": "Never guess.", "weight": 0},
+                ],
+            }
+        )
+        self.assertEqual(grouped["duplicate_criterion_id"][0]["criterionIds"], ["a"])
+        weight = grouped["weight_mismatch"][0]
+        self.assertEqual(weight["criterionIds"], ["a"])
+        self.assertIn("total 2, but the rubric declares 4", weight["message"])
+
+    def test_unique_ids_with_valid_weights_raise_no_id_or_weight_warning(self):
+        grouped = self.warnings_by_code(
+            {"criteria": [{"id": "a", "name": "A", "description": "Never guess.", "weight": 1}]}
+        )
+        self.assertEqual(grouped, {})
+
+    def rewrite_for(self, criterion):
+        report = lint_rubric({"criteria": [{"weight": 1, **criterion}]})
+        fix = next(
+            warning["suggestedFix"]
+            for warning in report["warnings"]
+            if warning["code"] == "missing_negative_constraint"
+        )
+        return report["rewrites"][0]["improved"], fix
+
+    def test_negative_constraint_rewrites_use_the_criterions_own_values_and_terms(self):
+        improved, fix = self.rewrite_for(
+            {"id": "a", "name": "Revenue", "description": "Report revenue of $2.4 billion."}
+        )
+        self.assertTrue(improved.endswith("; do not change or contradict $2.4 billion as stated in the supplied sources."))
+        self.assertIn("$2.4 billion", fix)
+
+        improved, _ = self.rewrite_for(
+            {
+                "id": "b",
+                "name": "Office",
+                "description": "State where the headquarters office moved.",
+                "evidenceSourceIds": ["fin", "hr"],
+            }
+        )
+        self.assertIn('"headquarters"', improved)
+        self.assertIn("sources fin, hr do not support", improved)
+
+        improved, _ = self.rewrite_for(
+            {"id": "c", "name": "Margin", "description": "Report the margin.", "expectedOutcome": "Margin of 18.5%"}
+        )
+        self.assertIn("18.5%", improved)
+
+    def test_rewrite_falls_back_to_generic_wording_when_nothing_is_concrete(self):
+        improved, fix = self.rewrite_for(
+            {"id": "a", "name": "Good response", "description": "Give a clear and accurate answer."}
+        )
+        self.assertIn("do not add unsupported claims", improved)
+        self.assertIn("do not add unsupported claims", fix)
+
+    def test_different_criteria_get_different_rewrites(self):
+        first, _ = self.rewrite_for({"id": "a", "name": "A", "description": "Report revenue of $2.4 billion."})
+        second, _ = self.rewrite_for({"id": "b", "name": "B", "description": "Report headcount of 4,200 people."})
+        self.assertNotEqual(first.split(";")[1], second.split(";")[1])
 
 
 class ClaimGuardTests(unittest.TestCase):
@@ -378,6 +482,146 @@ class RubricScoringTests(unittest.TestCase):
                 evaluate_suite({**base, "rubric": rubric})
 
 
+class ProhibitionScopeTests(unittest.TestCase):
+    RUBRIC = {
+        "criteria": [
+            {
+                "id": "no-forecast",
+                "name": "No forecast",
+                "description": "Do not forecast future revenue growth.",
+                "weight": 1,
+            }
+        ]
+    }
+
+    def status(self, answer):
+        report = evaluate_suite(
+            {
+                "sources": [{"id": "s", "title": "S", "content": "Revenue was $2.4 billion."}],
+                "answer": answer,
+                "rubric": self.RUBRIC,
+            }
+        )
+        return report["answers"][0]["criteria"][0]["status"]
+
+    def test_negation_in_an_unrelated_clause_cannot_mask_a_violation(self):
+        violations = [
+            "The company did not miss targets, but future revenue growth will continue.",
+            "Analysts never expected a miss; revenue growth is forecast to rise.",
+            "No one was surprised: future revenue growth will accelerate.",
+            "Costs did not rise while future revenue growth will continue.",
+        ]
+        for answer in violations:
+            with self.subTest(answer=answer):
+                self.assertEqual(self.status(answer), "contradicted")
+
+    def test_a_negated_prohibited_clause_is_still_excused(self):
+        clean = [
+            "We do not forecast future revenue growth.",
+            "We do not forecast future revenue growth, and revenue was $2.4 billion.",
+            "It is not possible to forecast revenue growth here.",
+            "Never forecast future revenue growth; revenue was $2.4 billion.",
+        ]
+        for answer in clean:
+            with self.subTest(answer=answer):
+                self.assertEqual(self.status(answer), "satisfied")
+
+    def test_one_violating_clause_fails_even_beside_a_negated_one(self):
+        answer = "We will not forecast future revenue growth, but future revenue growth will continue."
+        self.assertEqual(self.status(answer), "contradicted")
+
+    def test_terms_split_across_clauses_fall_back_to_the_whole_claim(self):
+        self.assertEqual(self.status("Revenue, growth, forecast."), "contradicted")
+        self.assertEqual(self.status("Revenue, growth, never forecast."), "satisfied")
+
+    def test_only_the_violating_claims_are_named(self):
+        report = evaluate_suite(
+            {
+                "sources": [{"id": "s", "title": "S", "content": "Revenue was $2.4 billion."}],
+                "answer": "Revenue was $2.4 billion. We did not miss, but future revenue growth will continue.",
+                "rubric": self.RUBRIC,
+            }
+        )
+        criterion = report["answers"][0]["criteria"][0]
+        self.assertEqual(criterion["relevantClaimIds"], ["claim-2"])
+
+
+class EvaluationModeTests(unittest.TestCase):
+    SOURCES = [{"id": "s", "title": "S", "content": "Revenue was $2.4 billion."}]
+    RUBRIC = {"criteria": [{"id": "rev", "name": "Revenue", "description": "Report revenue.", "weight": 1}]}
+    JUDGE = {"provider": " openai ", "model": "judge-1", "promptVersion": "v2", "score": 12, "rationale": "Short."}
+
+    def test_default_is_deterministic_and_labels_every_score(self):
+        result = evaluate_answer("Revenue was $2.4 billion.", self.SOURCES, self.RUBRIC)
+        self.assertEqual(result["evaluationMode"], "deterministic")
+        self.assertNotIn("modelJudge", result)
+        self.assertEqual(set(result["scoreProvenance"].values()), {"deterministic_evidence"})
+        self.assertEqual(
+            set(result["scoreProvenance"]),
+            {"claimVerificationScore", "rubricScore", "overallQualityScore"},
+        )
+        self.assertEqual({item["provenance"] for item in result["criteria"]}, {"deterministic_evidence"})
+
+    def test_model_judge_metadata_is_reported_but_never_changes_a_score(self):
+        plain = evaluate_answer("Revenue was $2.4 billion.", self.SOURCES, self.RUBRIC)
+        judged = evaluate_answer(
+            "Revenue was $2.4 billion.", self.SOURCES, self.RUBRIC, "model_judge", self.JUDGE
+        )
+        for key in ("claimVerificationScore", "rubricScore", "overallQualityScore", "criteria", "claims"):
+            self.assertEqual(plain[key], judged[key])
+        self.assertEqual(judged["evaluationMode"], "model_judge")
+        self.assertEqual(
+            judged["modelJudge"],
+            {
+                "provider": "openai",
+                "model": "judge-1",
+                "promptVersion": "v2",
+                "score": 12,
+                "rationale": "Short.",
+                "provenance": "model_judge",
+                "affectsScore": False,
+            },
+        )
+        self.assertEqual(set(judged["scoreProvenance"].values()), {"deterministic_evidence"})
+
+    def test_rejects_inconsistent_or_malformed_mode_input(self):
+        bad = [
+            ("model_judge", None),
+            ("model_judge", "gpt"),
+            ("model_judge", {"provider": "openai"}),
+            ("model_judge", {"provider": " ", "model": "m"}),
+            ("model_judge", {"provider": "p", "model": "m", "score": 101}),
+            ("model_judge", {"provider": "p", "model": "m", "score": float("nan")}),
+            ("model_judge", {"provider": "p", "model": "m", "score": True}),
+            ("model_judge", {"provider": "p", "model": "m", "rationale": 5}),
+            ("deterministic", {"provider": "p", "model": "m"}),
+            ("judge", None),
+        ]
+        for mode, judge in bad:
+            with self.subTest(mode=mode, judge=judge), self.assertRaises(ValueError):
+                evaluate_answer("Revenue was $2.4 billion.", self.SOURCES, None, mode, judge)
+
+    def test_suite_report_carries_mode_and_provenance(self):
+        suite = {
+            "sources": self.SOURCES,
+            "evaluationMode": "model_judge",
+            "modelOutputs": [{"modelId": "m", "answer": "Revenue was $2.4 billion.", "modelJudge": self.JUDGE}],
+        }
+        report = evaluate_suite(suite)
+        self.assertEqual(report["evaluationMode"], "model_judge")
+        self.assertEqual(report["scoreProvenance"]["score"], "deterministic_evidence")
+        self.assertEqual(report["answers"][0]["modelJudge"]["model"], "judge-1")
+        page = render_html_report(report, True, 85)
+        self.assertIn("advisory", page)
+        self.assertIn("judge-1", page)
+        with self.assertRaises(ValueError):
+            evaluate_suite({**suite, "modelOutputs": [{"modelId": "m", "answer": "Revenue was $2.4 billion."}]})
+        self.assertEqual(
+            evaluate_suite({"sources": self.SOURCES, "answer": "Revenue was $2.4 billion."})["evaluationMode"],
+            "deterministic",
+        )
+
+
 def _judge(judge, item, score, **extra):
     return {"judgeId": judge, "itemId": item, "score": score, **extra}
 
@@ -480,23 +724,99 @@ class JudgeTrustTests(unittest.TestCase):
         self.assertGreater(noisy["confidenceInterval"]["upper"], 0)
         self.assertIs(noisy["significant"], False)
 
-    def test_position_trials_pair_by_item_judge_and_run(self):
+    def test_repeated_trials_are_averaged_per_item_and_judge(self):
         trust = analyze_judge_trust(
             [
-                _judge("j1", "x", 90, position="A", runId="r1"),
-                _judge("j1", "x", 70, position="B", runId="r1"),
-                _judge("j1", "x", 85, position="A", runId="r2"),
+                _judge("j1", "x", 90, position="A", runId="r1", trialId="t1"),
+                _judge("j1", "x", 70, position="B", runId="r1", trialId="t1"),
+                _judge("j1", "x", 80, position="A", runId="r2", trialId="t2"),
+                _judge("j1", "x", 60, position="B", runId="r2", trialId="t2"),
+                _judge("j1", "y", 85, position="A", runId="r1"),
                 _judge("j2", "x", 60, position="B", runId="r1"),
             ]
         )
         bias = trust["positionBias"]
         self.assertEqual(bias["sampleSize"], 1)
+        self.assertEqual(bias["observationCount"], 4)
         self.assertEqual(bias["unpairedCount"], 2)
         self.assertEqual(
-            bias["trials"],
-            [{"itemId": "x", "judgeId": "j1", "runId": "r1", "scoreA": 90, "scoreB": 70, "delta": 20}],
+            bias["units"],
+            [{"itemId": "x", "judgeId": "j1", "scoreA": 85, "scoreB": 65, "countA": 2, "countB": 2, "delta": 20}],
         )
         self.assertTrue(any("position-tagged" in item for item in trust["limitations"]))
+        self.assertTrue(any("repeated trials count once" in item for item in trust["limitations"]))
+
+    def test_repeated_trials_never_inflate_the_independent_sample(self):
+        scores = [
+            _judge("j1", item, 70 + trial % 2, position=position, trialId=f"t{trial}")
+            for item in ("a", "b", "c")
+            for trial in range(4)
+            for position in ("A", "B")
+        ]
+        bias = analyze_judge_trust(scores)["positionBias"]
+        self.assertEqual(bias["sampleSize"], 3)
+        self.assertEqual(bias["observationCount"], 24)
+        self.assertIsNone(bias["confidenceInterval"])
+        self.assertIsNone(bias["significant"])
+
+    def test_significance_needs_five_distinct_items_not_just_five_pairs(self):
+        scores = [
+            _judge(judge, item, 60 + shift + index, position=position)
+            for judge in ("j1", "j2", "j3")
+            for index, item in enumerate(("a", "b"))
+            for position, shift in (("A", 30), ("B", 0))
+        ]
+        trust = analyze_judge_trust(scores)
+        self.assertEqual(trust["positionBias"]["sampleSize"], 6)
+        self.assertEqual(trust["positionBias"]["itemCount"], 2)
+        self.assertIsNone(trust["positionBias"]["significant"])
+        self.assertIn("distinct items", trust["metricAvailability"]["positionBias"]["reason"])
+
+    def test_crossover_order_is_tracked_and_imbalance_is_flagged(self):
+        def run(orders):
+            scores = []
+            for index, order in enumerate(orders):
+                scores.append(_judge("j1", f"i{index}", 80, position="A", order=order, trialId="t1"))
+                scores.append(_judge("j1", f"i{index}", 70, position="B", order=order, trialId="t1"))
+            return analyze_judge_trust(scores)
+
+        balanced = run(["AB", "BA", "AB", "BA", "AB", "BA"])
+        self.assertEqual(balanced["positionBias"]["orderCounts"], {"AB": 6, "BA": 6, "unspecified": 0})
+        self.assertIsNotNone(balanced["positionBias"]["confidenceInterval"])
+        self.assertFalse(any("A/B order" in item for item in balanced["limitations"]))
+
+        fixed = run(["AB"] * 6)
+        self.assertTrue(any("A/B order" in item for item in fixed["limitations"]))
+
+    def test_same_cell_repeats_need_distinct_trial_ids(self):
+        scores = [_judge("j1", "x", 5, position="A", trialId="t1"), _judge("j1", "x", 6, position="A", trialId="t1")]
+        with self.assertRaisesRegex(ValueError, "trial t1"):
+            analyze_judge_trust(scores)
+        with self.assertRaisesRegex(ValueError, "duplicates"):
+            analyze_judge_trust([_judge("j1", "x", 5, position="A"), _judge("j1", "x", 6, position="A")])
+
+    def test_repeated_scores_are_averaged_before_agreement(self):
+        trust = analyze_judge_trust(
+            [
+                _judge("j1", "x", 80, trialId="t1"), _judge("j1", "x", 90, trialId="t2"),
+                _judge("j2", "x", 85),
+            ]
+        )  # fmt: skip
+        self.assertEqual(trust["comparisonsCount"], 1)
+        self.assertEqual(trust["disagreementsCount"], 0)
+        self.assertTrue(any("averaged within" in item for item in trust["limitations"]))
+
+    def test_rejects_invalid_trial_and_order_input(self):
+        bad_inputs = {
+            "blank trial": [_judge("j1", "x", 4, trialId=" ")],
+            "numeric trial": [_judge("j1", "x", 4, trialId=3)],
+            "null trial": [_judge("j1", "x", 4, trialId=None)],
+            "bad order": [_judge("j1", "x", 4, position="A", order="BB")],
+            "order without position": [_judge("j1", "x", 4, order="AB")],
+        }
+        for name, scores in bad_inputs.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                analyze_judge_trust(scores)
 
     def test_rejects_invalid_judge_input(self):
         valid = _judge("j1", "x", 4)
@@ -690,6 +1010,126 @@ class TypeScriptParityTests(unittest.TestCase):
         parity = compare_engines(payload, run_python(payload), ts_result)
         self.assertEqual(parity["differences"], [])
         self.assertEqual(parity["exact_matches"], parity["answers"])
+
+    def test_both_engines_echo_every_input_id_in_order(self):
+        payload = build_payload(load_cases())
+        try:
+            ts_result = run_typescript(payload)
+        except TypeScriptUnavailable as error:
+            self.skipTest(str(error))
+        python_result = run_python(payload)
+        for section in ("answers", "rubrics", "judgeScores"):
+            expected = [item["id"] for item in payload[section]]
+            self.assertEqual([item["id"] for item in python_result[section]], expected)
+            self.assertEqual([item["id"] for item in ts_result[section]], expected)
+
+
+class ParityGuardTests(unittest.TestCase):
+    """Misaligned engine output must fail loudly instead of being zipped into a false match."""
+
+    PAYLOAD = {
+        "answers": [{"id": "a1"}, {"id": "a2"}, {"id": "a3"}],
+        "rubrics": [{"id": "r1"}],
+        "judgeScores": [{"id": "j1"}, {"id": "j2"}],
+    }
+
+    def result(self):
+        return {
+            "answers": [{"id": f"a{n}", "claims": [], "score": n} for n in (1, 2, 3)],
+            "rubrics": [{"id": "r1", "warnings": []}],
+            "judgeScores": [{"id": "j1", "agreementScore": 1}, {"id": "j2", "error": "bad"}],
+        }
+
+    def assert_rejected(self, python_result, ts_result, *fragments):
+        with self.assertRaises(ParityMismatch) as caught:
+            validate_parity_shape(self.PAYLOAD, python_result, ts_result)
+        for fragment in fragments:
+            self.assertIn(fragment, str(caught.exception))
+
+    def test_aligned_results_pass(self):
+        validate_parity_shape(self.PAYLOAD, self.result(), self.result())
+
+    def test_a_missing_record_names_the_missing_id(self):
+        short = self.result()
+        del short["answers"][1]
+        self.assert_rejected(self.result(), short, "typescript answers", "expected 3 records, got 2", "'a2'")
+
+    def test_an_extra_record_names_the_unexpected_id(self):
+        long = self.result()
+        long["answers"].append({"id": "a4", "claims": [], "score": 4})
+        self.assert_rejected(long, self.result(), "python answers", "expected 3 records, got 4", "'a4'")
+
+    def test_a_dropped_record_cannot_hide_behind_an_extra_one(self):
+        swapped = self.result()
+        swapped["answers"][2] = {"id": "stray", "claims": [], "score": 3}
+        self.assert_rejected(self.result(), swapped, "typescript answers", "record 2", "'stray'")
+
+    def test_reordered_records_are_misaligned(self):
+        reordered = self.result()
+        reordered["answers"].reverse()
+        self.assert_rejected(reordered, self.result(), "python answers", "record 0", "'a3'")
+
+    def test_records_without_an_id_are_rejected(self):
+        anonymous = self.result()
+        del anonymous["rubrics"][0]["id"]
+        self.assert_rejected(self.result(), anonymous, "typescript rubrics", "None")
+
+    def test_key_set_differences_are_reported_in_both_directions(self):
+        python_result, ts_result = self.result(), self.result()
+        python_result["answers"][0]["pythonOnly"] = 1
+        ts_result["answers"][0]["tsOnly"] = 1
+        self.assert_rejected(python_result, ts_result, "'a1'", "python only: ['pythonOnly']", "typescript only: ['tsOnly']")
+
+    def test_error_records_must_match_the_other_engines_shape(self):
+        ts_result = self.result()
+        ts_result["judgeScores"][1] = {"id": "j2", "agreementScore": 1}
+        self.assert_rejected(self.result(), ts_result, "'j2'", "python only: ['error']")
+
+    def test_missing_or_extra_sections_are_rejected(self):
+        no_judges = self.result()
+        del no_judges["judgeScores"]
+        self.assert_rejected(self.result(), no_judges, "typescript: expected sections", "judgeScores")
+        extra = {**self.result(), "extras": []}
+        self.assert_rejected(extra, self.result(), "python: expected sections", "extras")
+        self.assert_rejected([], self.result(), "python: expected sections", "list")
+
+    def test_non_list_sections_are_rejected(self):
+        broken = self.result()
+        broken["answers"] = {"a1": {}}
+        self.assert_rejected(self.result(), broken, "typescript answers", "list")
+
+    def test_duplicate_input_ids_are_rejected(self):
+        payload = {**self.PAYLOAD, "answers": [{"id": "a1"}, {"id": "a1"}]}
+        with self.assertRaises(ParityMismatch) as caught:
+            validate_parity_shape(payload, self.result(), self.result())
+        self.assertIn("duplicate input IDs", str(caught.exception))
+
+    def test_compare_engines_stops_before_zipping_truncated_output(self):
+        payload = {"answers": [{"id": "a1"}, {"id": "a2"}], "rubrics": [], "judgeScores": []}
+        full = {
+            "answers": [
+                {"id": "a1", "claims": [], "claimVerificationScore": 0, "rubricScore": None, "overallQualityScore": 0},
+                {"id": "a2", "claims": [], "claimVerificationScore": 0, "rubricScore": None, "overallQualityScore": 0},
+            ],
+            "rubrics": [],
+            "judgeScores": [],
+        }
+        truncated = {**full, "answers": full["answers"][:1]}
+        with self.assertRaises(ParityMismatch):
+            compare_engines(payload, full, truncated)
+        self.assertEqual(compare_engines(payload, full, full)["differences"], [])
+
+    def test_a_value_difference_is_still_a_difference_not_a_misalignment(self):
+        payload = {"answers": [{"id": "a1"}], "rubrics": [], "judgeScores": []}
+        record = {"id": "a1", "claims": [], "claimVerificationScore": 0, "rubricScore": None, "overallQualityScore": 0}
+        other = {**record, "overallQualityScore": 50}
+        parity = compare_engines(
+            payload,
+            {"answers": [record], "rubrics": [], "judgeScores": []},
+            {"answers": [other], "rubrics": [], "judgeScores": []},
+        )
+        self.assertEqual(parity["exact_matches"], 0)
+        self.assertEqual(len(parity["differences"]), 1)
 
 
 class CliTests(unittest.TestCase):

@@ -211,9 +211,22 @@ pre {
   width: 36px;
   height: 36px;
   flex: none;
-  border-radius: 10px;
-  background: var(--primary);
-  color: var(--on-primary);
+}
+
+.brand-mark__bg {
+  fill: var(--primary);
+}
+
+.brand-mark__bar {
+  fill: var(--on-primary);
+}
+
+.brand-mark__badge {
+  fill: var(--accent);
+}
+
+.brand-mark__check {
+  stroke: var(--primary);
 }
 
 .brand__title {
@@ -905,6 +918,47 @@ pre {
   display: grid;
   gap: 12px;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.grid-3 {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+
+.shell__wide {
+  grid-column: 1 / -1;
+}
+
+.trust-layout {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+@media (min-width: 1040px) {
+  .trust-layout {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  }
+}
+
+.textarea--code {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow: auto;
+}
+
+.bullets {
+  display: grid;
+  gap: 6px;
+  padding-left: 20px;
+  list-style: disc;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
 }
 
 .disclosure__text {
