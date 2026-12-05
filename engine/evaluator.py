@@ -10,10 +10,10 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from math import floor, isfinite
+from math import floor, isfinite, sqrt
 from typing import Any
 
 VAGUE_TERMS = (
@@ -37,28 +37,140 @@ NEGATIVE_CONSTRAINT = re.compile(
     r"\b(?:do not|don't|must not|should not|never|avoid|without|mustn't|cannot|can't)\b",
     re.IGNORECASE | re.ASCII,
 )
-NUMBER_PATTERN = re.compile(r"\b\d+(?:[,.]\d+)*(?:%|st|nd|rd|th)?\b", re.ASCII)
+NUMBER_TEXT = r"[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"
+MONTH_TEXT = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+MULTIPLIER_TEXT = "thousand|million|billion|trillion"
+_FLAGS = re.IGNORECASE | re.ASCII
+ISO_DATE = re.compile(r"\b([0-9]{4})-([0-9]{2})-([0-9]{2})\b", _FLAGS)
+MONTH_DAY = re.compile(
+    rf"\b({MONTH_TEXT})\.?[ \t]+([0-9]{{1,2}})(?:st|nd|rd|th)?\b(?:,?[ \t]+([0-9]{{4}})\b)?", _FLAGS
+)
+DAY_MONTH = re.compile(
+    rf"\b([0-9]{{1,2}})(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?({MONTH_TEXT})\b\.?(?:,?[ \t]+([0-9]{{4}})\b)?",
+    _FLAGS,
+)
+MONTH_YEAR = re.compile(rf"\b({MONTH_TEXT})\.?,?[ \t]+([0-9]{{4}})\b", _FLAGS)
+CURRENCY_SYMBOL = re.compile(
+    rf"([$€£¥])[ \t]?({NUMBER_TEXT})(?:[ \t]?({MULTIPLIER_TEXT})|(bn|b|k|m))?\b", _FLAGS
+)
+CURRENCY_WORD = re.compile(
+    rf"\b({NUMBER_TEXT})(?:[ \t]?({MULTIPLIER_TEXT}))?[ \t]?(dollars?|usd|euros?|eur|gbp|yen|jpy)\b",
+    _FLAGS,
+)
+PERCENT = re.compile(rf"\b({NUMBER_TEXT})[ \t]?(?:%|percent\b|per[ \t]?cent\b)", _FLAGS)
+PLAIN_NUMBER = re.compile(
+    rf"\b({NUMBER_TEXT})(?:(st|nd|rd|th)\b|[ \t]?({MULTIPLIER_TEXT})\b)?\b", _FLAGS
+)
+HEDGE = re.compile(r"\b(?:about|approximately|approx|around|roughly|nearly|almost|circa)\b|~", _FLAGS)
+CLAUSE_SPLIT = re.compile(rf"[,;:]|{_WS}+(?:but|however|although|though|while|whereas|yet){_WS}+", _FLAGS)
+PROHIBITION = re.compile(
+    r"^[^a-z0-9]*(?:do not|don['’]t|never|avoid|must not|mustn['’]t|should not|shouldn['’]t|cannot|without)\b",
+    _FLAGS,
+)
+PROHIBITION_TAIL = re.compile(
+    r"[;,.]?[ \t]*(?:do not|don['’]t|must not|should not|never|avoid|without)\b[^\n\r\u2028\u2029]*",
+    _FLAGS,
+)
+MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+MULTIPLIERS = {
+    "thousand": 1e3,
+    "million": 1e6,
+    "billion": 1e9,
+    "trillion": 1e12,
+    "k": 1e3,
+    "m": 1e6,
+    "b": 1e9,
+    "bn": 1e9,
+}
+CURRENCY_SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
+CURRENCY_WORDS = {
+    "dollar": "USD",
+    "dollars": "USD",
+    "usd": "USD",
+    "euro": "EUR",
+    "euros": "EUR",
+    "eur": "EUR",
+    "gbp": "GBP",
+    "yen": "JPY",
+    "jpy": "JPY",
+}
 STOP_WORDS = set(
     "a an and are as at be been being by can could did do does for from had has have "
     "he her him his i if in into is it its may might must of on or our should that "
     "the their them then there these they this those to was we were will with would "
     "you your".split()
 )
-NEGATIONS = {"no", "not", "never", "without", "cannot", "can't"}
+RUBRIC_STOP_WORDS = set(
+    "report reports state states provide provides include includes mention mentions give gives "
+    "ensure ensures answer answers response responses exactly stated source sources supplied given "
+    "requested required requirement requirements explain explains describe describes say says "
+    "identify identifies specify specifies list lists correctly accurately precisely clearly "
+    "explicitly whether how what which where when why over per versus either both each any all "
+    "only also than".split()
+)
+NEGATIONS = {
+    "no",
+    "not",
+    "never",
+    "without",
+    "cannot",
+    "can't",
+    "none",
+    "neither",
+    "nor",
+    "nothing",
+    "unable",
+}
 ANTONYMS = (
     ("increase", "decrease"),
     ("increased", "decreased"),
+    ("increases", "decreases"),
+    ("increasing", "decreasing"),
     ("rise", "fall"),
     ("rose", "fell"),
+    ("rises", "falls"),
+    ("rising", "falling"),
+    ("grew", "shrank"),
+    ("grow", "shrink"),
+    ("grows", "shrinks"),
+    ("gain", "loss"),
+    ("profit", "loss"),
     ("up", "down"),
     ("higher", "lower"),
+    ("more", "less"),
+    ("more", "fewer"),
+    ("above", "below"),
+    ("before", "after"),
+    ("maximum", "minimum"),
     ("provided", "withheld"),
     ("present", "absent"),
     ("allow", "prohibit"),
     ("allowed", "prohibited"),
+    ("allowed", "forbidden"),
+    ("permitted", "forbidden"),
+    ("avoid", "take"),
+    ("avoid", "use"),
+    ("required", "optional"),
+    ("mandatory", "optional"),
+    ("safe", "unsafe"),
+    ("enabled", "disabled"),
+    ("approved", "rejected"),
+    ("approved", "denied"),
+    ("accepted", "rejected"),
+    ("include", "exclude"),
+    ("included", "excluded"),
+    ("true", "false"),
     ("pass", "fail"),
     ("passed", "failed"),
 )
+# Weights for blending the rubric and claim scores into overallQualityScore.
+RUBRIC_SCORE_WEIGHT = 0.6
+CLAIM_SCORE_WEIGHT = 0.4
+SATISFIED_THRESHOLD = 0.75
+RUBRIC_SCALES = ("1-5", "1-10", "pass_fail")
 
 
 def _js_trim(text: str) -> str:
@@ -237,7 +349,7 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 def _tokenize(text: str) -> list[str]:
     return [
         token
-        for token in re.findall(r"[a-z0-9]+(?:['’][a-z0-9]+)?", text.lower())
+        for token in re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", text.lower().replace("’", "'"))
         if token not in STOP_WORDS
     ]
 
@@ -261,61 +373,316 @@ def _split_claims(answer: str) -> list[str]:
     return [claim for claim in cleaned if claim]
 
 
-def _has_contradiction(claim: str, passage: str) -> bool:
-    claim_tokens = set(_tokenize(claim))
-    passage_tokens = set(_tokenize(passage))
-    if bool(claim_tokens & NEGATIONS) != bool(passage_tokens & NEGATIONS):
-        return True
-    return any(
-        (left in claim_tokens and right in passage_tokens)
-        or (right in claim_tokens and left in passage_tokens)
-        for left, right in ANTONYMS
+def _round_to(value: float, factor: int) -> float:
+    return floor(value * factor + 0.5) / factor
+
+
+@dataclass
+class _Quantity:
+    kind: str
+    raw: str
+    value: float
+    # Size of the last stated digit, so "2.4 billion" has a step of 1e8.
+    step: float
+    rounded: bool
+    unit: str = ""
+    year: int | None = None
+    month: int | None = None
+    day: int | None = None
+
+
+def _number_quantity(kind: str, raw: str, digits: str, multiplier: float, unit: str) -> _Quantity:
+    clean = digits.replace(",", "")
+    decimals = len(clean) - clean.index(".") - 1 if "." in clean else 0
+    return _Quantity(
+        kind=kind,
+        raw=_js_trim(raw),
+        value=float(clean) * multiplier,
+        step=float(f"1e-{decimals}") * multiplier,
+        rounded=decimals > 0 or multiplier > 1,
+        unit=unit,
     )
 
 
+def _date_quantity(raw: str, year: int | None, month: int, day: int | None) -> _Quantity | None:
+    if month < 1 or month > 12 or (day is not None and (day < 1 or day > 31)):
+        return None
+    return _Quantity("date", _js_trim(raw), 0.0, 0.0, False, "", year, month, day)
+
+
+def _month_number(name: str) -> int:
+    return MONTH_NAMES.index(name[:3].lower()) + 1
+
+
+def _optional_int(text: str | None) -> int | None:
+    return None if text is None else int(text)
+
+
+def _scan(text: str, pattern: re.Pattern[str], handle: Any, found: list[_Quantity]) -> str:
+    parts: list[str] = []
+    last = 0
+    for match in pattern.finditer(text):
+        quantity = handle(match)
+        if quantity is None:
+            continue
+        found.append(quantity)
+        parts.append(text[last : match.start()])
+        parts.append(" " * len(match.group(0)))
+        last = match.end()
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _extract_quantities(text: str) -> tuple[list[_Quantity], str]:
+    """Find dates, currency, percentages, ordinals, and plain numbers.
+
+    Each span is blanked once read, so "$2.4 billion" is never also counted as "2.4".
+    """
+    found: list[_Quantity] = []
+    rest = _scan(
+        text,
+        ISO_DATE,
+        lambda m: _date_quantity(m.group(0), int(m.group(1)), int(m.group(2)), int(m.group(3))),
+        found,
+    )
+    rest = _scan(
+        rest,
+        MONTH_DAY,
+        lambda m: _date_quantity(
+            m.group(0), _optional_int(m.group(3)), _month_number(m.group(1)), int(m.group(2))
+        ),
+        found,
+    )
+    rest = _scan(
+        rest,
+        DAY_MONTH,
+        lambda m: _date_quantity(
+            m.group(0), _optional_int(m.group(3)), _month_number(m.group(2)), int(m.group(1))
+        ),
+        found,
+    )
+    rest = _scan(
+        rest,
+        MONTH_YEAR,
+        lambda m: _date_quantity(m.group(0), int(m.group(2)), _month_number(m.group(1)), None),
+        found,
+    )
+    rest = _scan(
+        rest,
+        CURRENCY_SYMBOL,
+        lambda m: _number_quantity(
+            "currency",
+            m.group(0),
+            m.group(2),
+            MULTIPLIERS.get((m.group(3) or m.group(4) or "").lower(), 1.0),
+            CURRENCY_SYMBOLS[m.group(1)],
+        ),
+        found,
+    )
+    rest = _scan(
+        rest,
+        CURRENCY_WORD,
+        lambda m: _number_quantity(
+            "currency",
+            m.group(0),
+            m.group(1),
+            MULTIPLIERS.get((m.group(2) or "").lower(), 1.0),
+            CURRENCY_WORDS[m.group(3).lower()],
+        ),
+        found,
+    )
+    rest = _scan(
+        rest,
+        PERCENT,
+        lambda m: _number_quantity("percent", m.group(0), m.group(1), 1.0, ""),
+        found,
+    )
+    rest = _scan(
+        rest,
+        PLAIN_NUMBER,
+        lambda m: _number_quantity(
+            "ordinal" if m.group(2) else "number",
+            m.group(0),
+            m.group(1),
+            MULTIPLIERS.get((m.group(3) or "").lower(), 1.0),
+            "",
+        ),
+        found,
+    )
+    return found, rest
+
+
+def _comparable(left: _Quantity, right: _Quantity) -> bool:
+    if left.kind == "date" or right.kind == "date":
+        return left.kind == right.kind
+    if left.kind == "number" or right.kind == "number":
+        return True
+    return left.kind == right.kind and left.unit == right.unit
+
+
+def _compare_quantity(claim: _Quantity, source: _Quantity, hedged: bool) -> str | None:
+    """How well a claimed quantity agrees with a source quantity, or None on a mismatch."""
+    if claim.kind == "date":
+        if claim.month != source.month:
+            return None
+        partial = False
+        for stated, known in ((claim.year, source.year), (claim.day, source.day)):
+            if stated is None:
+                continue
+            if known is None:
+                partial = True
+            elif stated != known:
+                return None
+        return "within_tolerance" if partial else "exact"
+    gap = abs(claim.value - source.value)
+    scale = max(abs(claim.value), abs(source.value))
+    if gap <= scale * 1e-9:
+        return "exact"
+    if claim.rounded and claim.step > source.step and gap <= (claim.step / 2) * (1 + 1e-9):
+        return "within_tolerance"
+    if hedged and gap <= scale * 0.05:
+        return "within_tolerance"
+    return None
+
+
+def _check_quantity(claim: _Quantity, sources: list[_Quantity], hedged: bool) -> dict[str, Any]:
+    base = {"claimValue": claim.raw, "kind": claim.kind}
+    comparable = [source for source in sources if _comparable(claim, source)]
+    if not comparable:
+        return {**base, "outcome": "absent"}
+    tolerant = None
+    for source in comparable:
+        grade = _compare_quantity(claim, source, hedged)
+        if grade == "exact":
+            return {**base, "outcome": "exact", "sourceValue": source.raw}
+        if grade and tolerant is None:
+            tolerant = source
+    if tolerant is not None:
+        return {**base, "outcome": "within_tolerance", "sourceValue": tolerant.raw}
+    nearest = comparable[0]
+    for source in comparable:
+        if abs(source.value - claim.value) < abs(nearest.value - claim.value):
+            nearest = source
+    return {**base, "outcome": "conflict", "sourceValue": nearest.raw}
+
+
+def _is_negation(token: str) -> bool:
+    return token in NEGATIONS or token.endswith("n't")
+
+
+def _negation_count(tokens: list[str]) -> int:
+    return sum(1 for token in tokens if _is_negation(token))
+
+
+def _best_clause_tokens(claim_tokens: set[str], passage: str) -> list[str]:
+    """Tokens of the passage clause sharing the most terms with the claim.
+
+    Scoping to one clause keeps a "not" elsewhere in the sentence from flipping the verdict.
+    """
+    best: list[str] | None = None
+    best_overlap = 0
+    for clause in CLAUSE_SPLIT.split(passage):
+        tokens = _tokenize(clause)
+        clause_set = set(tokens)
+        overlap = sum(1 for token in claim_tokens if token in clause_set)
+        if overlap > best_overlap:
+            best = tokens
+            best_overlap = overlap
+    return best if best is not None else _tokenize(passage)
+
+
+def _contradiction_kind(claim_tokens: list[str], clause_tokens: list[str]) -> str | None:
+    """A flipped negation or an opposing term is a contradiction. Both together cancel out."""
+    claim_set = set(claim_tokens)
+    clause_set = set(clause_tokens)
+    negation_flip = _negation_count(claim_tokens) % 2 != _negation_count(clause_tokens) % 2
+    antonym_flip = any(
+        (left in claim_set and right in clause_set) or (right in claim_set and left in clause_set)
+        for left, right in ANTONYMS
+    )
+    if negation_flip == antonym_flip:
+        return None
+    return "negation" if negation_flip else "antonym"
+
+
 def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
-    claim_tokens = list(dict.fromkeys(_tokenize(claim)))
-    candidates: list[tuple[float, dict[str, Any], str]] = []
+    claim_tokens = _tokenize(claim)
+    claim_quantities, claim_masked = _extract_quantities(claim)
+    unique_claim_tokens = list(dict.fromkeys(_tokenize(claim_masked)))
+    hedged = HEDGE.search(claim) is not None
+    candidates: list[tuple[float, int, dict[str, Any], str, list[_Quantity]]] = []
     for source in sources:
         for passage in _split_passages(str(source.get("content", ""))):
-            passage_tokens = set(_tokenize(passage))
-            overlap = sum(token in passage_tokens for token in claim_tokens)
-            ratio = overlap / len(claim_tokens) if claim_tokens else 0
-            candidates.append((ratio, source, passage))
-    candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+            passage_quantities, passage_masked = _extract_quantities(passage)
+            passage_tokens = set(_tokenize(passage_masked))
+            overlap = sum(token in passage_tokens for token in unique_claim_tokens)
+            ratio = overlap / len(unique_claim_tokens) if unique_claim_tokens else 0
+            matched = sum(
+                _check_quantity(quantity, passage_quantities, hedged)["outcome"]
+                in ("exact", "within_tolerance")
+                for quantity in claim_quantities
+            )
+            candidates.append((ratio, matched, source, passage, passage_quantities))
+    candidates.sort(key=lambda candidate: (-candidate[0], -candidate[1]))
 
     base = {"claimId": claim_id, "claim": claim}
     if not candidates or candidates[0][0] < 0.2:
         return {
             **base,
             "verdict": "unverifiable",
-            "rationale": "No sufficiently relevant source passage was found.",
+            "matchScore": _round_to(candidates[0][0] if candidates else 0, 10000),
+            "matchConfidence": 0,
+            "evidenceStatus": "irrelevant" if candidates else "none",
+            "quantityChecks": [],
+            "rationale": (
+                "No source passage shared enough terms with the claim to compare."
+                if candidates
+                else "No source passages were supplied."
+            ),
             "evidence": [],
         }
 
-    overlap_ratio, source, passage = candidates[0]
-    claim_numbers = NUMBER_PATTERN.findall(claim.lower())
-    passage_numbers = NUMBER_PATTERN.findall(passage.lower())
-    numeric_conflict = bool(claim_numbers) and overlap_ratio >= 0.25 and any(
-        number not in passage_numbers for number in claim_numbers
+    overlap, _, source, passage, passage_quantities = candidates[0]
+    checks = [_check_quantity(quantity, passage_quantities, hedged) for quantity in claim_quantities]
+    conflict = next((check for check in checks if check["outcome"] == "conflict"), None)
+    absent = next((check for check in checks if check["outcome"] == "absent"), None)
+    flip = _contradiction_kind(
+        claim_tokens, _best_clause_tokens(set(unique_claim_tokens), passage)
     )
-    contradiction = _has_contradiction(claim, passage)
-    if numeric_conflict or contradiction:
+    if conflict and overlap >= 0.25:
         verdict = "contradicted"
         rationale = (
-            "Heuristic flag: a number in the claim does not appear in the best-matching passage."
-            if numeric_conflict
-            else "Heuristic flag: negation or an opposing term differs from the best-matching passage."
+            f"Heuristic flag: {conflict['claimValue']} in the claim does not match "
+            f"{conflict['sourceValue']} in the best-matching passage."
         )
         relation = "contradicts"
-    elif overlap_ratio >= 0.5:
+        strength = 1.0
+    elif flip:
+        verdict = "contradicted"
+        rationale = (
+            "Heuristic flag: negation differs from the best-matching passage."
+            if flip == "negation"
+            else "Heuristic flag: an opposing term differs from the best-matching passage."
+        )
+        relation = "contradicts"
+        strength = 0.8 if flip == "negation" else 0.7
+    elif absent:
+        verdict = "unsupported"
+        rationale = (
+            f"The best-matching passage does not state a comparable value for {absent['claimValue']}."
+        )
+        relation = "context"
+        strength = 0.5
+    elif overlap >= 0.5:
         verdict = "supported"
         rationale = "Most key terms in the claim also appear in the quoted passage (lexical match)."
         relation = "supports"
+        strength = 1.0 if all(check["outcome"] == "exact" for check in checks) else 0.9
     else:
         verdict = "unsupported"
         rationale = "A relevant passage was found, but it does not contain enough matching detail to support the claim."
         relation = "context"
+        strength = 0.5
 
     evidence: dict[str, Any] = {
         "sourceId": source.get("id", ""),
@@ -328,7 +695,10 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
     return {
         **base,
         "verdict": verdict,
-        "matchScore": min(0.99, max(0.5, overlap_ratio)),
+        "matchScore": _round_to(overlap, 10000),
+        "matchConfidence": _round_to(min(0.99, overlap * strength), 100),
+        "evidenceStatus": "matched",
+        "quantityChecks": checks,
         "rationale": rationale,
         "evidence": [evidence],
     }
@@ -341,7 +711,7 @@ def assess_claims(answer: str, sources: list[dict[str, Any]]) -> list[dict[str, 
     ]
 
 
-def _quality_score(claims: list[dict[str, Any]]) -> int:
+def _claim_verification_score(claims: list[dict[str, Any]]) -> int:
     if not claims:
         return 0
     values = {"supported": 1.0, "unsupported": 0.25, "contradicted": 0.0, "unverifiable": 0.5}
@@ -350,63 +720,576 @@ def _quality_score(claims: list[dict[str, Any]]) -> int:
     )
 
 
-def evaluate_answer(answer: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
+def _scale_max(scale: Any) -> int:
+    if scale == "1-10":
+        return 10
+    return 1 if scale == "pass_fail" else 5
+
+
+def _stem(token: str) -> str:
+    """Crude suffix stripping so "increase", "increased", and "increases" count as the same term."""
+    result = token
+    for suffix in ("ing", "ed", "es", "s"):
+        if result.endswith(suffix) and len(result) - len(suffix) >= 3:
+            result = result[: -len(suffix)]
+            break
+    return result[:-1] if len(result) > 3 and result.endswith("e") else result
+
+
+def _stem_set(text: str) -> set[str]:
+    return {_stem(token) for token in _tokenize(text)}
+
+
+def _criterion_terms(text: str) -> list[str]:
+    seen: set[str] = set()
+    terms: list[str] = []
+    for token in _tokenize(text):
+        if (
+            token in RUBRIC_STOP_WORDS
+            or _is_negation(token)
+            or token == "avoid"
+            or re.fullmatch(r"[0-9]+", token)
+        ):
+            continue
+        root = _stem(token)
+        if root in seen:
+            continue
+        seen.add(root)
+        terms.append(token)
+    return terms
+
+
+def _check_expected(expected: _Quantity, claims: list[dict[str, Any]]) -> tuple[str, str | None]:
+    """Look for a value like the expected one in the claims, treating each claim's hedging as tolerance."""
+    conflicting: str | None = None
+    for claim in claims:
+        hedged = HEDGE.search(claim["claim"]) is not None
+        for stated in _extract_quantities(claim["claim"])[0]:
+            if not _comparable(stated, expected):
+                continue
+            if _compare_quantity(stated, expected, hedged):
+                return "matched", None
+            if conflicting is None:
+                conflicting = stated.raw
+    return ("absent", None) if conflicting is None else ("conflict", conflicting)
+
+
+def _evaluate_criterion(
+    criterion: dict[str, Any], claims: list[dict[str, Any]], sources: list[dict[str, Any]]
+) -> dict[str, Any]:
+    expected_text = _js_trim(str(criterion.get("expectedOutcome") or ""))
+    description = str(criterion.get("description", ""))
+    requirement = expected_text or description
+    is_prohibition = PROHIBITION.search(_js_trim(requirement)) is not None
+
+    def positive(text: str) -> str:
+        # A "do not ..." tail on a positive criterion forbids content; the answer need not state it.
+        return text if is_prohibition else PROHIBITION_TAIL.sub("", text, count=1)
+
+    expected_quantities, masked = _extract_quantities(positive(requirement))
+    required_terms = _criterion_terms(masked)
+    all_missing = [f'required term "{term}"' for term in required_terms] + [
+        f'expected value "{quantity.raw}"' for quantity in expected_quantities
+    ]
+
+    def outcome(
+        status: str,
+        normalized: float,
+        explanation: str,
+        ids: list[str],
+        missing: list[str] | None = None,
+        supporting: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "status": status,
+            "normalized": normalized,
+            "explanation": explanation,
+            "supportingEvidence": supporting or [],
+            "missingEvidence": missing or [],
+            "relevantClaimIds": ids,
+        }
+
+    if not claims:
+        return outcome("missing_evidence", 0, "The answer contains no claims.", [], all_missing)
+
+    topic_terms = _criterion_terms(
+        f"{criterion.get('name', '')} {positive(description)} {positive(expected_text)}"
+    )
+    relevant = []
+    for claim in claims:
+        roots = _stem_set(claim["claim"])
+        shared = sum(1 for term in topic_terms if _stem(term) in roots)
+        if topic_terms and shared >= min(2, len(topic_terms)):
+            relevant.append(claim)
+    relevant_ids = [claim["claimId"] for claim in relevant]
+
+    if is_prohibition:
+        violations = [
+            claim
+            for claim in relevant
+            if not any(
+                _is_negation(token) or token == "avoid" for token in _tokenize(claim["claim"])
+            )
+        ]
+        if violations:
+            ids = [claim["claimId"] for claim in violations]
+            return outcome(
+                "contradicted",
+                0,
+                f"Claim {', '.join(ids)} asserts content this criterion prohibits.",
+                ids,
+            )
+        return outcome(
+            "satisfied",
+            1,
+            "No claim in the answer asserts prohibited content (lexical check).",
+            relevant_ids,
+        )
+
+    allowed_ids = criterion.get("evidenceSourceIds")
+    if allowed_ids is not None:
+        allowed_sources = [source for source in sources if source.get("id") in allowed_ids]
+        scoped = [_match_claim(claim["claim"], claim["claimId"], allowed_sources) for claim in relevant]
+    else:
+        scoped = relevant
+    if not scoped:
+        return outcome(
+            "missing_evidence", 0, "No claim in the answer addresses this criterion.", [], all_missing
+        )
+
+    contradicted = [claim for claim in scoped if claim["verdict"] == "contradicted"]
+    if contradicted:
+        ids = [claim["claimId"] for claim in contradicted]
+        return outcome(
+            "contradicted", 0, f"Claim {', '.join(ids)} contradicts the supplied sources.", relevant_ids
+        )
+    for quantity in expected_quantities:
+        state, found = _check_expected(quantity, scoped)
+        if state == "conflict":
+            return outcome(
+                "contradicted",
+                0,
+                f"The answer states {found} where {quantity.raw} is expected.",
+                relevant_ids,
+            )
+
+    supported = [claim for claim in scoped if claim["verdict"] == "supported"]
+    if not supported:
+        return outcome(
+            "missing_evidence",
+            0,
+            "The answer addresses this criterion, but the supplied sources do not support those claims.",
+            relevant_ids,
+            [f"source support for {claim['claimId']}" for claim in scoped],
+        )
+
+    supported_roots = {root for claim in supported for root in _stem_set(claim["claim"])}
+    uncovered_terms = [term for term in required_terms if _stem(term) not in supported_roots]
+    uncovered_values = [
+        quantity
+        for quantity in expected_quantities
+        if _check_expected(quantity, supported)[0] != "matched"
+    ]
+    total = len(required_terms) + len(expected_quantities)
+    covered = total - len(uncovered_terms) - len(uncovered_values)
+    coverage = covered / total if total else 1
+    normalized = _round_to(coverage * len(supported) / len(scoped), 10000)
+    missing_evidence = [f'required term "{term}"' for term in uncovered_terms] + [
+        f'expected value "{quantity.raw}"' for quantity in uncovered_values
+    ]
+    if normalized == 0:
+        return outcome(
+            "missing_evidence",
+            0,
+            "The answer touches this topic but states none of the required content.",
+            relevant_ids,
+            missing_evidence,
+        )
+    return outcome(
+        "satisfied" if normalized >= SATISFIED_THRESHOLD else "partial",
+        normalized,
+        f"Covered {covered} of {total} required items; {len(supported)} of {len(scoped)} "
+        "relevant claims are supported by the sources.",
+        relevant_ids,
+        missing_evidence,
+        [item for claim in supported for item in claim["evidence"]],
+    )
+
+
+def _valid_weight(weight: Any) -> bool:
+    return (
+        isinstance(weight, (int, float)) and not isinstance(weight, bool) and isfinite(weight) and weight > 0
+    )
+
+
+def _validate_rubric(rubric: dict[str, Any]) -> None:
+    scale = rubric.get("scale")
+    if scale is not None and scale not in RUBRIC_SCALES:
+        raise ValueError("Rubric scale must be 1-5, 1-10, or pass_fail.")
+    for criterion in rubric.get("criteria", []):
+        expected = criterion.get("expectedOutcome")
+        if expected is not None and not isinstance(expected, str):
+            raise ValueError("Criterion expectedOutcome must be a string.")
+        ids = criterion.get("evidenceSourceIds")
+        if ids is not None and (
+            not isinstance(ids, list) or not all(isinstance(item, str) for item in ids)
+        ):
+            raise ValueError("Criterion evidenceSourceIds must be a list of strings.")
+
+
+def evaluate_rubric(
+    rubric: dict[str, Any], claims: list[dict[str, Any]], sources: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Score each criterion on its own.
+
+    A criterion only earns credit for answer claims the sources back, so missing or
+    irrelevant evidence scores 0 instead of passing.
+    """
+    _validate_rubric(rubric)
+    scale = rubric.get("scale")
+    criteria_input = rubric.get("criteria", [])
+    max_score = _scale_max(scale)
+    weights = [
+        float(criterion["weight"]) if _valid_weight(criterion.get("weight")) else 0.0
+        for criterion in criteria_input
+    ]
+    total_weight = 0.0
+    for weight in weights:
+        total_weight += weight
+    points = 0.0
+    criteria = []
+    for criterion, weight in zip(criteria_input, weights):
+        result = _evaluate_criterion(criterion, claims, sources)
+        if scale == "pass_fail":
+            normalized = 1 if result["status"] == "satisfied" else 0
+        else:
+            normalized = result["normalized"]
+        share = normalized * weight / total_weight * 100 if total_weight > 0 else 0.0
+        points += share
+        criteria.append(
+            {
+                "criterionId": str(criterion.get("id", "")),
+                "weight": weight,
+                "maxScore": max_score,
+                "achievedScore": _round_to(normalized * max_score, 100),
+                "normalizedScore": normalized,
+                "weightedContribution": _round_to(share, 100),
+                "status": result["status"],
+                "explanation": result["explanation"],
+                "supportingEvidence": result["supportingEvidence"],
+                "missingEvidence": result["missingEvidence"],
+                "relevantClaimIds": result["relevantClaimIds"],
+            }
+        )
+    return {
+        "criteria": criteria,
+        "rubricScore": _round_half_up(points) if total_weight > 0 else None,
+    }
+
+
+def evaluate_answer(
+    answer: str, sources: list[dict[str, Any]], rubric: dict[str, Any] | None = None
+) -> dict[str, Any]:
     claims = assess_claims(answer, sources)
-    return {"claims": claims, "qualityScore": _quality_score(claims)}
+    claim_score = _claim_verification_score(claims)
+    if rubric and rubric.get("criteria"):
+        scored = evaluate_rubric(rubric, claims, sources)
+    else:
+        scored = {"criteria": [], "rubricScore": None}
+    rubric_score = scored["rubricScore"]
+    overall = (
+        claim_score
+        if rubric_score is None
+        else _round_half_up(RUBRIC_SCORE_WEIGHT * rubric_score + CLAIM_SCORE_WEIGHT * claim_score)
+    )
+    return {
+        "claims": claims,
+        "criteria": scored["criteria"],
+        "claimVerificationScore": claim_score,
+        "rubricScore": rubric_score,
+        "overallQualityScore": overall,
+    }
 
 
-def analyze_judge_trust(scores: list[dict[str, Any]]) -> dict[str, Any]:
-    if not scores:
+DEFAULT_SCORE_RANGE = {"min": 0, "max": 100}
+DEFAULT_TOLERANCE_SHARE = 0.05
+MIN_AGREEMENT_COMPARISONS = 2
+MIN_KAPPA_COMPARISONS = 10
+MIN_INTERVAL_PAIRS = 5
+SMALL_SAMPLE_CELLS = 5
+INTERVAL_LEVEL = 0.95
+# Two-sided 95% Student t critical values for 1 to 30 degrees of freedom.
+T_CRITICAL_95 = (
+    12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145,
+    2.131, 2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048,
+    2.045, 2.042,
+)  # fmt: skip
+
+
+def _t_critical_95(degrees_of_freedom: int) -> float:
+    if degrees_of_freedom <= 30:
+        return T_CRITICAL_95[degrees_of_freedom - 1]
+    # Rounding the degrees of freedom down keeps the interval slightly wide rather than narrow.
+    if degrees_of_freedom < 40:
+        return 2.042
+    if degrees_of_freedom < 60:
+        return 2.021
+    if degrees_of_freedom < 120:
+        return 2.0
+    return 1.98
+
+
+def _ordered_sum(values: list[float]) -> float:
+    """Left-to-right sum. Python 3.12+ sum() compensates and would drift from JavaScript."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+
+
+def _require_id(value: Any, field: str, index: int) -> str:
+    if not isinstance(value, str) or not _js_trim(value):
+        raise ValueError(f"Judge score at index {index} needs a non-empty string {field}.")
+    return value
+
+
+def _resolve_judge_options(options: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    score_range = options.get("scoreRange")
+    if score_range is None:
+        score_range = DEFAULT_SCORE_RANGE
+    low, high = score_range.get("min"), score_range.get("max")
+    if not _is_number(low) or not _is_number(high) or low >= high:
+        raise ValueError("scoreRange needs finite min and max values with min below max.")
+    tolerance = options.get("tolerance")
+    if tolerance is None:
+        tolerance = (high - low) * DEFAULT_TOLERANCE_SHARE
+    if not _is_number(tolerance) or tolerance < 0:
+        raise ValueError("tolerance must be a finite number that is not negative.")
+    return {"min": low, "max": high}, tolerance
+
+
+def _validate_judge_scores(scores: Any, score_range: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(scores, list) or not scores:
         raise ValueError("At least one judge score is required.")
-    if not all(isinstance(item, dict) for item in scores):
-        raise ValueError("Each judge score must be an object.")
-    if any("itemId" not in item or "judgeId" not in item for item in scores):
-        raise ValueError("Each judge score needs itemId and judgeId.")
-    if any(
-        not isinstance(item.get("score"), (int, float))
-        or isinstance(item.get("score"), bool)
-        or not isfinite(item["score"])
-        for item in scores
-    ):
-        raise ValueError("Judge scores must be finite numbers.")
+    seen: dict[tuple[str, str, str, str | None], int] = {}
+    valid = []
+    for index, entry in enumerate(scores):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Judge score at index {index} must be an object.")
+        judge_id = _require_id(entry.get("judgeId"), "judgeId", index)
+        item_id = _require_id(entry.get("itemId"), "itemId", index)
+        run_id = _require_id(entry["runId"], "runId", index) if "runId" in entry else "default"
+        position = entry.get("position") if "position" in entry else None
+        if "position" in entry and position not in ("A", "B"):
+            raise ValueError(
+                f"Judge score at index {index} has position {json.dumps(position)}; use \"A\" or \"B\"."
+            )
+        score = entry.get("score")
+        if score is None:
+            raise ValueError(f"Judge score at index {index} is missing a score.")
+        if not _is_number(score):
+            raise ValueError(f"Judge score at index {index} must be a finite number.")
+        if score < score_range["min"] or score > score_range["max"]:
+            raise ValueError(
+                f"Judge score at index {index} is {_js_number(score)}, outside the allowed range "
+                f"{_js_number(score_range['min'])} to {_js_number(score_range['max'])}."
+            )
+        key = (judge_id, item_id, run_id, position)
+        if key in seen:
+            raise ValueError(
+                f"Judge score at index {index} duplicates index {seen[key]} (judge {judge_id}, "
+                f"item {item_id}, run {run_id}, position {position or 'none'})."
+            )
+        seen[key] = index
+        valid.append(
+            {"judgeId": judge_id, "itemId": item_id, "runId": run_id, "position": position, "score": score}
+        )
+    return valid
 
-    by_item: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for entry in scores:
-        by_item[str(entry["itemId"])].append(entry)
-    agreements = 0
-    comparisons = 0
-    disagreement_count = 0
-    item_variances: list[float] = []
-    for entries in by_item.values():
-        values = [entry["score"] for entry in entries]
-        mean = sum(values) / len(values)
-        item_variances.append(sum((value - mean) ** 2 for value in values) / len(values))
-        for index, left in enumerate(entries):
-            for right in entries[index + 1 :]:
+
+def _weighted_kappa(pairs: list[tuple[float, float]]) -> tuple[float | None, str | None]:
+    observed = _ordered_sum([abs(left - right) for left, right in pairs])
+    left_counts: dict[float, int] = {}
+    right_counts: dict[float, int] = {}
+    for left, right in pairs:
+        left_counts[left] = left_counts.get(left, 0) + 1
+        right_counts[right] = right_counts.get(right, 0) + 1
+    expected = 0.0
+    for left_value, left_count in sorted(left_counts.items()):
+        for right_value, right_count in sorted(right_counts.items()):
+            expected += left_count * right_count * abs(left_value - right_value)
+    if expected == 0:
+        return None, "Weighted kappa is undefined because chance disagreement is zero."
+    # Linear weights share the same range divisor in both terms, so it cancels out.
+    return _round_to(1 - (observed * len(pairs)) / expected, 10000), None
+
+
+def _analyze_position_bias(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    tagged = 0
+    for entry in entries:
+        if entry["position"] is None:
+            continue
+        tagged += 1
+        key = (entry["itemId"], entry["judgeId"], entry["runId"])
+        group = groups.setdefault(key, {"item": entry})
+        group[entry["position"]] = entry["score"]
+    trials = [
+        {
+            "itemId": group["item"]["itemId"],
+            "judgeId": group["item"]["judgeId"],
+            "runId": group["item"]["runId"],
+            "scoreA": group["A"],
+            "scoreB": group["B"],
+            "delta": group["A"] - group["B"],
+        }
+        for group in groups.values()
+        if "A" in group and "B" in group
+    ]
+    deltas = [trial["delta"] for trial in trials]
+    count = len(deltas)
+    mean = _ordered_sum(deltas) / count if count else None
+    deviation = None
+    if mean is not None and count >= 2:
+        deviation = sqrt(_ordered_sum([(delta - mean) * (delta - mean) for delta in deltas]) / (count - 1))
+    interval = None
+    significant = None
+    if mean is not None and deviation is not None and count >= MIN_INTERVAL_PAIRS:
+        margin = (_t_critical_95(count - 1) * deviation) / sqrt(count)
+        lower = mean - margin
+        upper = mean + margin
+        significant = lower > 0 or upper < 0
+        interval = {
+            "level": INTERVAL_LEVEL,
+            "lower": _round_to(lower, 10000),
+            "upper": _round_to(upper, 10000),
+        }
+    return {
+        "sampleSize": count,
+        "unpairedCount": tagged - count * 2,
+        "trials": trials,
+        "meanDelta": None if mean is None else _round_to(mean, 10000),
+        "standardDeviation": None if deviation is None else _round_to(deviation, 10000),
+        "confidenceInterval": interval,
+        "significant": significant,
+    }
+
+
+def analyze_judge_trust(
+    scores: list[dict[str, Any]], options: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    score_range, tolerance = _resolve_judge_options(options or {})
+    entries = _validate_judge_scores(scores, score_range)
+
+    cells: dict[tuple[str, str, str | None], list[dict[str, Any]]] = {}
+    for entry in entries:
+        cells.setdefault((entry["itemId"], entry["runId"], entry["position"]), []).append(entry)
+    judge_ids = list(dict.fromkeys(entry["judgeId"] for entry in entries))
+    run_count = len({entry["runId"] for entry in entries})
+
+    comparisons = exact = within_tolerance = sample_size = unmatched = 0
+    cell_variances: list[float] = []
+    kappa_pairs: list[tuple[float, float]] = []
+    for cell in cells.values():
+        if len(cell) < 2:
+            unmatched += len(cell)
+            continue
+        sample_size += 1
+        values = [entry["score"] for entry in cell]
+        mean = _ordered_sum(values) / len(values)
+        cell_variances.append(_ordered_sum([(value - mean) * (value - mean) for value in values]) / len(values))
+        for left_index, left in enumerate(cell):
+            for right in cell[left_index + 1 :]:
                 comparisons += 1
                 if left["score"] == right["score"]:
-                    agreements += 1
-                else:
-                    disagreement_count += 1
+                    exact += 1
+                if abs(left["score"] - right["score"]) <= tolerance:
+                    within_tolerance += 1
+        if len(judge_ids) == 2:
+            first = next((entry for entry in cell if entry["judgeId"] == judge_ids[0]), None)
+            second = next((entry for entry in cell if entry["judgeId"] == judge_ids[1]), None)
+            if first and second:
+                kappa_pairs.append((first["score"], second["score"]))
 
-    position_a = [entry["score"] for entry in scores if entry.get("position") == "A"]
-    position_b = [entry["score"] for entry in scores if entry.get("position") == "B"]
-    a_mean = sum(position_a) / len(position_a) if position_a else None
-    b_mean = sum(position_b) / len(position_b) if position_b else None
-    position_delta = a_mean - b_mean if a_mean is not None and b_mean is not None else 0.0
+    agreement_reason = (
+        f"Needs at least {MIN_AGREEMENT_COMPARISONS} valid paired comparisons; found {comparisons}."
+        if comparisons < MIN_AGREEMENT_COMPARISONS
+        else None
+    )
+    kappa = None
+    kappa_reason = None
+    if len(judge_ids) != 2:
+        kappa_reason = f"Cohen's kappa needs exactly 2 judges; found {len(judge_ids)}."
+    elif comparisons < MIN_KAPPA_COMPARISONS:
+        kappa_reason = (
+            f"Weighted kappa needs at least {MIN_KAPPA_COMPARISONS} paired comparisons; found {comparisons}."
+        )
+    elif any(not float(entry["score"]).is_integer() for entry in entries):
+        kappa_reason = "Weighted kappa needs whole-number scores."
+    else:
+        kappa, kappa_reason = _weighted_kappa(kappa_pairs)
+
+    position_bias = _analyze_position_bias(entries)
+    bias_reason = (
+        f"A confidence interval needs at least {MIN_INTERVAL_PAIRS} complete position A/B pairs; "
+        f"found {position_bias['sampleSize']}."
+        if position_bias["confidenceInterval"] is None
+        else None
+    )
+
+    limitations: list[str] = []
+    if unmatched > 0:
+        limitations.append(
+            f"{unmatched} score(s) had no other judge on the same item, run, and position "
+            "and were left out of agreement."
+        )
+    if position_bias["unpairedCount"] > 0:
+        limitations.append(
+            f"{position_bias['unpairedCount']} position-tagged score(s) had no counterpart in the "
+            "other position and were left out of the bias trials."
+        )
+    if 0 < sample_size < SMALL_SAMPLE_CELLS:
+        limitations.append(
+            f"Only {sample_size} item/run/position cell(s) were compared; agreement figures are "
+            f"unstable below {SMALL_SAMPLE_CELLS}."
+        )
+    if comparisons > 0 and (comparisons > sample_size or run_count > 1):
+        limitations.append(
+            "Comparisons that share an item, run, or judge are treated as independent, "
+            "so agreement figures are descriptive."
+        )
+    if position_bias["confidenceInterval"] is not None:
+        limitations.append("The position-bias interval treats each item/judge/run pair as an independent trial.")
+
+    def percent(count: int) -> int:
+        return _round_half_up((count / comparisons) * 100)
+
     return {
-        "agreementScore": _round_half_up(agreements / comparisons * 100) if comparisons else 100,
+        "agreementScore": percent(exact) if agreement_reason is None else None,
         "metric": "percent_agreement",
-        "sampleCount": len(by_item),
-        "runCount": len({entry.get("runId", "default") for entry in scores}),
-        "judgeIds": list(dict.fromkeys(entry["judgeId"] for entry in scores)),
-        "disagreementCount": disagreement_count,
+        "sampleSize": sample_size,
+        "comparisonsCount": comparisons,
+        "disagreementsCount": comparisons - exact,
+        "toleranceAgreement": percent(within_tolerance) if agreement_reason is None else None,
+        "tolerance": tolerance,
+        "weightedKappa": kappa,
+        "scoreRange": score_range,
+        "runCount": run_count,
+        "judgeIds": judge_ids,
         "calculatedAt": datetime.now(timezone.utc).isoformat(),
-        "scoreVariance": sum(item_variances) / len(item_variances) if item_variances else 0.0,
-        "positionBiasDetected": (
-            a_mean is not None and b_mean is not None and abs(position_delta) > 5
-        ),
-        "positionScoreDelta": position_delta,
+        "scoreVariance": _ordered_sum(cell_variances) / len(cell_variances) if cell_variances else None,
+        "metricAvailability": {
+            "exactAgreement": {"available": agreement_reason is None, "reason": agreement_reason},
+            "toleranceAgreement": {"available": agreement_reason is None, "reason": agreement_reason},
+            "weightedKappa": {"available": kappa is not None, "reason": kappa_reason},
+            "positionBias": {"available": bias_reason is None, "reason": bias_reason},
+        },
+        "positionBias": position_bias,
+        "limitations": limitations,
     }
 
 
@@ -429,6 +1312,9 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(outputs, list) or not outputs:
         raise ValueError("Suite must contain modelOutputs, answers, or answer.")
 
+    rubric = suite.get("rubric", {"criteria": []})
+    rubric_doctor = lint_rubric(rubric)
+    _validate_rubric(rubric)
     results = []
     for output in outputs:
         if not isinstance(output, dict):
@@ -436,7 +1322,7 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
         answer = output.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise ValueError("Each model output must contain a non-empty answer.")
-        evaluation = evaluate_answer(answer, sources)
+        evaluation = evaluate_answer(answer, sources, rubric)
         results.append(
             {
                 "modelId": output.get("modelId", "answer"),
@@ -444,16 +1330,21 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
                 **evaluation,
             }
         )
-    score = min(result["qualityScore"] for result in results)
+    rubric_scores = [result["rubricScore"] for result in results if result["rubricScore"] is not None]
     report: dict[str, Any] = {
         "suiteId": suite.get("id", "unnamed-suite"),
         "title": suite.get("title", "Evaluation suite"),
-        "score": score,
+        "score": min(result["overallQualityScore"] for result in results),
+        "claimVerificationScore": min(result["claimVerificationScore"] for result in results),
+        "rubricScore": min(rubric_scores) if rubric_scores else None,
         "answers": results,
-        "rubricDoctor": lint_rubric(suite.get("rubric", {"criteria": []})),
+        "rubricDoctor": rubric_doctor,
     }
     if isinstance(suite.get("judgeScores"), list) and suite["judgeScores"]:
-        report["judgeTrust"] = analyze_judge_trust(suite["judgeScores"])
+        judge_options = suite.get("judgeOptions")
+        if judge_options is not None and not isinstance(judge_options, dict):
+            raise ValueError("judgeOptions must be an object.")
+        report["judgeTrust"] = analyze_judge_trust(suite["judgeScores"], judge_options)
     return report
 
 
@@ -477,18 +1368,45 @@ def _claim_rows(claims: list[dict[str, Any]]) -> str:
     return "".join(rows)
 
 
+def _criterion_rows(criteria: list[dict[str, Any]]) -> str:
+    rows = []
+    for criterion in criteria:
+        missing = "; ".join(str(item) for item in criterion.get("missingEvidence", []))
+        rows.append(
+            "<tr>"
+            f"<td>{_escape(criterion.get('criterionId', ''))}</td>"
+            f"<td>{_escape(criterion.get('status', ''))}</td>"
+            f"<td>{_escape(criterion.get('achievedScore', ''))} / {_escape(criterion.get('maxScore', ''))}</td>"
+            f"<td>{_escape(criterion.get('weightedContribution', ''))}</td>"
+            f"<td>{_escape(criterion.get('explanation', ''))}</td>"
+            f"<td>{_escape(missing)}</td>"
+            "</tr>"
+        )
+    return "".join(rows)
+
+
 def render_html_report(report: dict[str, Any], passed: bool, threshold: float) -> str:
     """Render a standalone HTML report; every dynamic value is HTML-escaped."""
     summary_rows = []
     claim_sections = []
     for answer in report["answers"]:
         label = _escape(answer["label"])
+        rubric_score = "n/a" if answer["rubricScore"] is None else answer["rubricScore"]
         summary_rows.append(
-            f"<tr><td>{label}</td><td>{_escape(answer['qualityScore'])}</td>"
+            f"<tr><td>{label}</td><td>{_escape(answer['overallQualityScore'])}</td>"
+            f"<td>{_escape(rubric_score)}</td><td>{_escape(answer['claimVerificationScore'])}</td>"
             f"<td>{len(answer['claims'])}</td></tr>"
         )
+        criteria_table = (
+            "<h3>Rubric criteria</h3><table><thead><tr><th>Criterion</th><th>Status</th>"
+            "<th>Score</th><th>Points</th><th>Explanation</th><th>Missing evidence</th></tr></thead>"
+            f"<tbody>{_criterion_rows(answer['criteria'])}</tbody></table>"
+            if answer["criteria"]
+            else ""
+        )
         claim_sections.append(
-            f"<h2>{label}</h2><table><thead><tr><th>Verdict</th><th>Claim</th>"
+            f"<h2>{label}</h2>{criteria_table}<h3>Claims</h3>"
+            "<table><thead><tr><th>Verdict</th><th>Claim</th>"
             "<th>Matched passage</th><th>Rationale</th></tr></thead>"
             f"<tbody>{_claim_rows(answer['claims'])}</tbody></table>"
         )
@@ -503,7 +1421,8 @@ def render_html_report(report: dict[str, Any], passed: bool, threshold: float) -
         f"<p>Suite score: {_escape(report['score'])} / 100 (minimum {_escape(f'{threshold:g}')})</p>"
         "<p><small>Verdicts come from a lexical and numeric matching heuristic. "
         "They are not semantic entailment or an LLM judgment.</small></p>"
-        "<table><thead><tr><th>Answer</th><th>Score</th><th>Claims</th></tr></thead>"
+        "<table><thead><tr><th>Answer</th><th>Overall</th><th>Rubric</th><th>Claim verification</th>"
+        "<th>Claims</th></tr></thead>"
         f"<tbody>{''.join(summary_rows)}</tbody></table>"
         f"{''.join(claim_sections)}"
         f"<pre>{raw_json}</pre>"

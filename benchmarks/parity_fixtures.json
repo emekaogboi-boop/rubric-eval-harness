@@ -53,6 +53,80 @@
       "id": "empty-and-no-sources",
       "sources": [],
       "answer": "Anything at all."
+    },
+    {
+      "id": "dates-in-several-formats",
+      "sources": [{"id": "s1", "title": "Audit", "content": "The audit closed on March 3, 2024. The report was filed on 2024-04-15."}],
+      "answer": "The audit closed on 3 March 2024. The report was filed on April 16, 2024. The audit closed in March 2024. The audit closed on March 3."
+    },
+    {
+      "id": "percent-and-hedged-values",
+      "sources": [{"id": "s1", "title": "Results", "content": "Operating margin was 18.5 percent and revenue grew 12%."}],
+      "answer": "Operating margin was 18.5%. Revenue grew about 12.4%. Revenue grew 15%. Operating margin was 18 per cent."
+    },
+    {
+      "id": "currency-scale-and-rounding",
+      "sources": [{"id": "s1", "title": "Release", "content": "Revenue was $2.43 billion. Costs were 800 thousand dollars."}],
+      "answer": "Revenue was $2.4 billion. Revenue was 2,430 million dollars. Revenue was $2.6 billion. Revenue was \u20ac2.43 billion. Costs were $0.8 million."
+    },
+    {
+      "id": "trailing-zero-equality",
+      "sources": [{"id": "s1", "title": "Source", "content": "The ratio is 0.50 and the limit is 1,000."}],
+      "answer": "The ratio is 0.5. The limit is 1000. The limit is 1,001."
+    },
+    {
+      "id": "negation-flips-and-clauses",
+      "sources": [
+        {"id": "s1", "title": "Policy", "content": "Guidance was not provided, but revenue grew. Patients with kidney disease should avoid this drug. The service can\u2019t be used offline."}
+      ],
+      "answer": "Guidance was provided. Revenue grew. Patients with kidney disease can take this drug. The service can be used offline. The service can\u2019t be used offline."
+    },
+    {
+      "id": "value-absent-from-passage",
+      "sources": [{"id": "s1", "title": "Source", "content": "Revenue grew strongly this year."}],
+      "answer": "Revenue grew 40% this year."
+    },
+    {
+      "id": "rubric-statuses-1-5",
+      "sources": [
+        {"id": "fin", "title": "Earnings", "content": "Northstar reported revenue of $2.4 billion. Operating margin was 18.5%. Full-year guidance was not provided."},
+        {"id": "other", "title": "Memo", "content": "The office moved to Denver in March 2024."}
+      ],
+      "answer": "Northstar reported revenue of $2.4 billion. Operating margin was 21%. Full-year guidance was not provided. The office moved to Boston.",
+      "rubric": {
+        "id": "r",
+        "scale": "1-5",
+        "criteria": [
+          {"id": "revenue", "name": "Revenue", "description": "Report revenue exactly.", "expectedOutcome": "Revenue of $2.4 billion", "weight": 3},
+          {"id": "margin", "name": "Operating margin", "description": "Report operating margin exactly as stated.", "expectedOutcome": "Operating margin of 18.5%", "weight": 2},
+          {"id": "guidance", "name": "Guidance", "description": "State whether full-year guidance was provided.", "weight": 2},
+          {"id": "no-forecast", "name": "No forecast", "description": "Do not forecast future revenue growth.", "weight": 1},
+          {"id": "office", "name": "Office location", "description": "State where the office moved.", "weight": 1, "evidenceSourceIds": ["fin"]},
+          {"id": "headcount", "name": "Headcount", "description": "State the number of employees.", "weight": 1}
+        ]
+      }
+    },
+    {
+      "id": "rubric-pass-fail-and-forecast-violation",
+      "sources": [{"id": "s1", "title": "Earnings", "content": "Revenue was $2.4 billion."}],
+      "answer": "Revenue was $2.4 billion. Revenue growth will continue next year.",
+      "rubric": {
+        "scale": "pass_fail",
+        "criteria": [
+          {"id": "revenue", "name": "Revenue", "description": "Report revenue.", "expectedOutcome": "Revenue was $2.4 billion", "weight": 1},
+          {"id": "no-forecast", "name": "No forecast", "description": "Do not forecast revenue growth next year.", "weight": 1},
+          {"id": "bad-weight", "name": "Broken", "description": "Report revenue.", "weight": -2}
+        ]
+      }
+    },
+    {
+      "id": "rubric-1-10-unsupported-and-empty",
+      "sources": [],
+      "answer": "Revenue was $2.4 billion.",
+      "rubric": {
+        "scale": "1-10",
+        "criteria": [{"id": "revenue", "name": "Revenue", "description": "Report revenue.", "weight": 4}]
+      }
     }
   ],
   "rubrics": [
@@ -177,17 +251,179 @@
       ]
     },
     {
-      "id": "position-bias",
+      "id": "single-judge",
+      "scores": [{"judgeId": "j1", "itemId": "x", "score": 3.5}]
+    },
+    {
+      "id": "one-comparison-never-reports-agreement",
       "scores": [
-        {"judgeId": "j1", "itemId": "x", "score": 90, "position": "A", "runId": "r1"},
-        {"judgeId": "j2", "itemId": "x", "score": 80, "position": "B", "runId": "r1"},
-        {"judgeId": "j1", "itemId": "y", "score": 90, "position": "A", "runId": "r2"},
-        {"judgeId": "j2", "itemId": "y", "score": 80, "position": "B", "runId": "r2"}
+        {"judgeId": "j1", "itemId": "x", "score": 80},
+        {"judgeId": "j2", "itemId": "x", "score": 80}
       ]
     },
     {
-      "id": "single-judge",
-      "scores": [{"judgeId": "j1", "itemId": "x", "score": 3.5}]
+      "id": "two-comparisons-agree-fully",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 80},
+        {"judgeId": "j2", "itemId": "x", "score": 80},
+        {"judgeId": "j1", "itemId": "y", "score": 60},
+        {"judgeId": "j2", "itemId": "y", "score": 62}
+      ],
+      "options": {"tolerance": 2}
+    },
+    {
+      "id": "unmatched-scores-and-runs",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 70, "runId": "r1"},
+        {"judgeId": "j2", "itemId": "x", "score": 75, "runId": "r1"},
+        {"judgeId": "j1", "itemId": "x", "score": 70, "runId": "r2"},
+        {"judgeId": "j2", "itemId": "x", "score": 70, "runId": "r2"},
+        {"judgeId": "j1", "itemId": "y", "score": 50, "runId": "r1"}
+      ]
+    },
+    {
+      "id": "weighted-kappa-available",
+      "scores": [
+        {"judgeId": "j1", "itemId": "i1", "score": 1}, {"judgeId": "j2", "itemId": "i1", "score": 1},
+        {"judgeId": "j1", "itemId": "i2", "score": 2}, {"judgeId": "j2", "itemId": "i2", "score": 2},
+        {"judgeId": "j1", "itemId": "i3", "score": 3}, {"judgeId": "j2", "itemId": "i3", "score": 3},
+        {"judgeId": "j1", "itemId": "i4", "score": 4}, {"judgeId": "j2", "itemId": "i4", "score": 4},
+        {"judgeId": "j1", "itemId": "i5", "score": 5}, {"judgeId": "j2", "itemId": "i5", "score": 5},
+        {"judgeId": "j1", "itemId": "i6", "score": 1}, {"judgeId": "j2", "itemId": "i6", "score": 2},
+        {"judgeId": "j1", "itemId": "i7", "score": 2}, {"judgeId": "j2", "itemId": "i7", "score": 3},
+        {"judgeId": "j1", "itemId": "i8", "score": 3}, {"judgeId": "j2", "itemId": "i8", "score": 3},
+        {"judgeId": "j1", "itemId": "i9", "score": 4}, {"judgeId": "j2", "itemId": "i9", "score": 5},
+        {"judgeId": "j1", "itemId": "i10", "score": 5}, {"judgeId": "j2", "itemId": "i10", "score": 5},
+        {"judgeId": "j1", "itemId": "i11", "score": 2}, {"judgeId": "j2", "itemId": "i11", "score": 2},
+        {"judgeId": "j1", "itemId": "i12", "score": 3}, {"judgeId": "j2", "itemId": "i12", "score": 4}
+      ],
+      "options": {"scoreRange": {"min": 1, "max": 5}, "tolerance": 1}
+    },
+    {
+      "id": "weighted-kappa-needs-ten-comparisons",
+      "scores": [
+        {"judgeId": "j1", "itemId": "i1", "score": 1}, {"judgeId": "j2", "itemId": "i1", "score": 2},
+        {"judgeId": "j1", "itemId": "i2", "score": 3}, {"judgeId": "j2", "itemId": "i2", "score": 3},
+        {"judgeId": "j1", "itemId": "i3", "score": 5}, {"judgeId": "j2", "itemId": "i3", "score": 4}
+      ],
+      "options": {"scoreRange": {"min": 1, "max": 5}}
+    },
+    {
+      "id": "weighted-kappa-constant-ratings",
+      "scores": [
+        {"judgeId": "j1", "itemId": "i1", "score": 3}, {"judgeId": "j2", "itemId": "i1", "score": 3},
+        {"judgeId": "j1", "itemId": "i2", "score": 3}, {"judgeId": "j2", "itemId": "i2", "score": 3},
+        {"judgeId": "j1", "itemId": "i3", "score": 3}, {"judgeId": "j2", "itemId": "i3", "score": 3},
+        {"judgeId": "j1", "itemId": "i4", "score": 3}, {"judgeId": "j2", "itemId": "i4", "score": 3},
+        {"judgeId": "j1", "itemId": "i5", "score": 3}, {"judgeId": "j2", "itemId": "i5", "score": 3},
+        {"judgeId": "j1", "itemId": "i6", "score": 3}, {"judgeId": "j2", "itemId": "i6", "score": 3},
+        {"judgeId": "j1", "itemId": "i7", "score": 3}, {"judgeId": "j2", "itemId": "i7", "score": 3},
+        {"judgeId": "j1", "itemId": "i8", "score": 3}, {"judgeId": "j2", "itemId": "i8", "score": 3},
+        {"judgeId": "j1", "itemId": "i9", "score": 3}, {"judgeId": "j2", "itemId": "i9", "score": 3},
+        {"judgeId": "j1", "itemId": "i10", "score": 3}, {"judgeId": "j2", "itemId": "i10", "score": 3}
+      ],
+      "options": {"scoreRange": {"min": 1, "max": 5}}
+    },
+    {
+      "id": "weighted-kappa-fractional-scores",
+      "scores": [
+        {"judgeId": "j1", "itemId": "i1", "score": 3.5}, {"judgeId": "j2", "itemId": "i1", "score": 3},
+        {"judgeId": "j1", "itemId": "i2", "score": 2}, {"judgeId": "j2", "itemId": "i2", "score": 2},
+        {"judgeId": "j1", "itemId": "i3", "score": 4}, {"judgeId": "j2", "itemId": "i3", "score": 3},
+        {"judgeId": "j1", "itemId": "i4", "score": 1}, {"judgeId": "j2", "itemId": "i4", "score": 2},
+        {"judgeId": "j1", "itemId": "i5", "score": 5}, {"judgeId": "j2", "itemId": "i5", "score": 5},
+        {"judgeId": "j1", "itemId": "i6", "score": 2}, {"judgeId": "j2", "itemId": "i6", "score": 3},
+        {"judgeId": "j1", "itemId": "i7", "score": 4}, {"judgeId": "j2", "itemId": "i7", "score": 4},
+        {"judgeId": "j1", "itemId": "i8", "score": 3}, {"judgeId": "j2", "itemId": "i8", "score": 2},
+        {"judgeId": "j1", "itemId": "i9", "score": 1}, {"judgeId": "j2", "itemId": "i9", "score": 1},
+        {"judgeId": "j1", "itemId": "i10", "score": 5}, {"judgeId": "j2", "itemId": "i10", "score": 4}
+      ],
+      "options": {"scoreRange": {"min": 1, "max": 5}}
+    },
+    {
+      "id": "three-judges-no-kappa",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 4}, {"judgeId": "j2", "itemId": "x", "score": 4},
+        {"judgeId": "j3", "itemId": "x", "score": 5}
+      ],
+      "options": {"scoreRange": {"min": 1, "max": 5}}
+    },
+    {
+      "id": "position-bias-significant",
+      "scores": [
+        {"judgeId": "j1", "itemId": "a", "score": 90, "position": "A"}, {"judgeId": "j1", "itemId": "a", "score": 80, "position": "B"},
+        {"judgeId": "j1", "itemId": "b", "score": 85, "position": "A"}, {"judgeId": "j1", "itemId": "b", "score": 72, "position": "B"},
+        {"judgeId": "j1", "itemId": "c", "score": 70, "position": "A"}, {"judgeId": "j1", "itemId": "c", "score": 61, "position": "B"},
+        {"judgeId": "j1", "itemId": "d", "score": 95, "position": "A"}, {"judgeId": "j1", "itemId": "d", "score": 84, "position": "B"},
+        {"judgeId": "j1", "itemId": "e", "score": 88, "position": "A"}, {"judgeId": "j1", "itemId": "e", "score": 75, "position": "B"},
+        {"judgeId": "j1", "itemId": "f", "score": 60, "position": "A"}, {"judgeId": "j1", "itemId": "f", "score": 52, "position": "B"}
+      ]
+    },
+    {
+      "id": "position-bias-not-significant",
+      "scores": [
+        {"judgeId": "j1", "itemId": "a", "score": 80, "position": "A", "runId": "r1"}, {"judgeId": "j1", "itemId": "a", "score": 75, "position": "B", "runId": "r1"},
+        {"judgeId": "j1", "itemId": "b", "score": 70, "position": "A", "runId": "r1"}, {"judgeId": "j1", "itemId": "b", "score": 76, "position": "B", "runId": "r1"},
+        {"judgeId": "j2", "itemId": "a", "score": 66, "position": "A", "runId": "r1"}, {"judgeId": "j2", "itemId": "a", "score": 62, "position": "B", "runId": "r1"},
+        {"judgeId": "j2", "itemId": "b", "score": 58, "position": "A", "runId": "r1"}, {"judgeId": "j2", "itemId": "b", "score": 61, "position": "B", "runId": "r1"},
+        {"judgeId": "j1", "itemId": "a", "score": 82, "position": "A", "runId": "r2"}, {"judgeId": "j1", "itemId": "a", "score": 80, "position": "B", "runId": "r2"}
+      ]
+    },
+    {
+      "id": "position-bias-too-few-pairs",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 90, "position": "A", "runId": "r1"},
+        {"judgeId": "j1", "itemId": "x", "score": 40, "position": "B", "runId": "r1"},
+        {"judgeId": "j1", "itemId": "y", "score": 90, "position": "A", "runId": "r1"},
+        {"judgeId": "j1", "itemId": "y", "score": 40, "position": "B", "runId": "r1"},
+        {"judgeId": "j1", "itemId": "z", "score": 90, "position": "A", "runId": "r1"}
+      ]
+    },
+    {
+      "id": "error-duplicate-score",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 80},
+        {"judgeId": "j1", "itemId": "x", "score": 81}
+      ]
+    },
+    {
+      "id": "error-score-out-of-range",
+      "scores": [{"judgeId": "j1", "itemId": "x", "score": 7}],
+      "options": {"scoreRange": {"min": 1, "max": 5}}
+    },
+    {
+      "id": "error-missing-score",
+      "scores": [{"judgeId": "j1", "itemId": "x"}]
+    },
+    {
+      "id": "error-blank-judge-id",
+      "scores": [{"judgeId": "  ", "itemId": "x", "score": 4}]
+    },
+    {
+      "id": "error-numeric-item-id",
+      "scores": [{"judgeId": "j1", "itemId": 7, "score": 4}]
+    },
+    {
+      "id": "error-null-run-id",
+      "scores": [{"judgeId": "j1", "itemId": "x", "runId": null, "score": 4}]
+    },
+    {
+      "id": "error-unknown-position",
+      "scores": [{"judgeId": "j1", "itemId": "x", "position": "C", "score": 4}]
+    },
+    {
+      "id": "error-no-scores",
+      "scores": []
+    },
+    {
+      "id": "error-reversed-score-range",
+      "scores": [{"judgeId": "j1", "itemId": "x", "score": 4}],
+      "options": {"scoreRange": {"min": 5, "max": 1}}
+    },
+    {
+      "id": "error-negative-tolerance",
+      "scores": [{"judgeId": "j1", "itemId": "x", "score": 4}],
+      "options": {"tolerance": -1}
     }
   ]
 }

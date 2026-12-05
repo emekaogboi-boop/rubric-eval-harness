@@ -17,12 +17,18 @@ export const metadata: Metadata = {
   description: "Evaluate model answers, lint rubrics, and compare claims against supplied sources with a lexical/numeric heuristic.",
 };
 
+const themeScript = `try{var t=localStorage.getItem("rubriccheck-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      </head>
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );

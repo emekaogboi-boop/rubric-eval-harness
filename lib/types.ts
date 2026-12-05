@@ -8,6 +8,10 @@ export interface RubricCriterion {
   description: string;
   weight: number;
   scoringGuidance?: string[];
+  /** What a passing answer must state. Scored in place of the description when present. */
+  expectedOutcome?: string;
+  /** Restricts the sources that may back this criterion. Defaults to every source. */
+  evidenceSourceIds?: string[];
 }
 
 export interface EvaluationRubric {
@@ -63,12 +67,33 @@ export interface EvidenceTrace {
   relation: "supports" | "contradicts" | "context";
 }
 
+export type EvidenceStatus = "matched" | "irrelevant" | "none";
+
+export type QuantityKind = "date" | "percent" | "currency" | "number" | "ordinal";
+
+export type QuantityOutcome = "exact" | "within_tolerance" | "conflict" | "absent";
+
+export interface QuantityCheck {
+  /** The value as written in the claim. */
+  claimValue: string;
+  kind: QuantityKind;
+  outcome: QuantityOutcome;
+  /** The comparable value in the matched passage. Omitted when the passage has none. */
+  sourceValue?: string;
+}
+
 export interface ClaimAssessment {
   claimId: string;
   claim: string;
   verdict: ClaimVerdict;
-  /** Fraction of claim terms found in the matched passage (lexical overlap, not a probability). */
+  /** Fraction of claim terms found in the best passage (lexical overlap, not a probability). 0 when nothing matched. */
   matchScore?: number;
+  /** Heuristic confidence in the verdict from 0 to 1. Always 0 when no relevant evidence exists. */
+  matchConfidence?: number;
+  /** "none": no source text was supplied. "irrelevant": sources exist but none overlap enough. */
+  evidenceStatus?: EvidenceStatus;
+  /** Dates, percentages, currency amounts, and numbers in the claim compared with the matched passage. */
+  quantityChecks?: QuantityCheck[];
   rationale: string;
   evidence: EvidenceTrace[];
 }
@@ -112,28 +137,104 @@ export type JudgeAgreementMetric =
   | "cohens_kappa"
   | "krippendorffs_alpha";
 
+export interface MetricAvailability {
+  available: boolean;
+  /** Why the metric could not be computed. Null when it is available. */
+  reason: string | null;
+}
+
+export interface PositionTrial {
+  itemId: string;
+  judgeId: string;
+  runId: string;
+  scoreA: number;
+  scoreB: number;
+  /** scoreA - scoreB for the same item, judge, and run. */
+  delta: number;
+}
+
+export interface PositionBiasTrials {
+  /** Number of complete item/judge/run pairs scored in both position A and position B. */
+  sampleSize: number;
+  /** Position-tagged scores with no counterpart in the other position. They are excluded. */
+  unpairedCount: number;
+  trials: PositionTrial[];
+  /** Mean of the paired deltas (A minus B). Null without any complete pair. */
+  meanDelta: number | null;
+  /** Sample standard deviation of the paired deltas. Null with fewer than 2 pairs. */
+  standardDeviation: number | null;
+  /** 95% t-interval for the mean delta. Null with fewer than 5 pairs. */
+  confidenceInterval: { level: number; lower: number; upper: number } | null;
+  /** True when the interval excludes 0. Null (never true) when fewer than 5 pairs exist. */
+  significant: boolean | null;
+}
+
 export interface JudgeTrust {
-  agreementScore: number;
+  /** Exact-agreement percentage from 0 to 100. Null with fewer than 2 valid paired comparisons. */
+  agreementScore: number | null;
+  /** What agreementScore measures. */
   metric: JudgeAgreementMetric;
-  sampleCount: number;
+  /** Item/run/position cells that contributed at least one judge pair. */
+  sampleSize: number;
+  /** Valid judge-versus-judge comparisons on the same item, run, and position. */
+  comparisonsCount: number;
+  /** Comparisons whose scores differ exactly. */
+  disagreementsCount: number;
+  /** Percentage of comparisons within `tolerance` points. Null with fewer than 2 comparisons. */
+  toleranceAgreement: number | null;
+  /** Largest score gap counted as agreement. */
+  tolerance: number;
+  /** Linearly weighted Cohen's kappa. Null unless its sample assumptions hold. */
+  weightedKappa: number | null;
+  scoreRange: { min: number; max: number };
   runCount: number;
   judgeIds: string[];
-  disagreementCount: number;
   calculatedAt: string;
-  scoreVariance?: number;
-  positionBiasDetected?: boolean;
-  positionScoreDelta?: number;
+  /** Mean within-cell score variance. Null when no cell has two judges. */
+  scoreVariance: number | null;
+  metricAvailability: {
+    exactAgreement: MetricAvailability;
+    toleranceAgreement: MetricAvailability;
+    weightedKappa: MetricAvailability;
+    positionBias: MetricAvailability;
+  };
+  positionBias: PositionBiasTrials;
+  limitations: string[];
 }
+
+export type CriterionStatus =
+  | "satisfied"
+  | "partial"
+  | "missing_evidence"
+  | "contradicted";
 
 export interface CriterionEvaluation {
   criterionId: string;
-  score: RubricScore;
-  rationale: string;
+  /** Weight used for scoring. 0 when the declared weight is not a finite positive number. */
+  weight: number;
+  /** Top of the rubric scale: 5, 10, or 1 for pass/fail. */
+  maxScore: number;
+  /** normalizedScore * maxScore, rounded to 2 decimals. */
+  achievedScore: number;
+  /** Share of the criterion earned, from 0 to 1, rounded to 4 decimals. */
+  normalizedScore: number;
+  /** Points out of 100 this criterion adds to rubricScore, rounded to 2 decimals. */
+  weightedContribution: number;
+  status: CriterionStatus;
+  explanation: string;
+  supportingEvidence: EvidenceTrace[];
+  missingEvidence: string[];
+  relevantClaimIds: string[];
 }
 
 export interface ModelEvaluation {
   modelId: string;
-  overallScore: RubricScore;
+  /** Weighted rubric score from 0 to 100. Null when the rubric has no scorable criteria. */
+  rubricScore: number | null;
+  /** Claim verdict score from 0 to 100, independent of the rubric. */
+  claimVerificationScore: number;
+  /** Blend of rubricScore and claimVerificationScore. Equals claimVerificationScore without a rubric. */
+  overallQualityScore: number;
   criteria: CriterionEvaluation[];
   claims: ClaimAssessment[];
 }
