@@ -9,7 +9,7 @@ const { evaluateAnswer } = await load("engine.ts");
 const { buildHtmlReport, buildJsonReport } = await load("report.ts");
 const { redactSecrets, redactDeep } = await load("redact.ts");
 
-const KEY = "sk-live-abcdefghijklmnop1234567890";
+const KEY = "sk-" + "live-abcdefghijklmnop1234567890";
 const TOKEN = "session-access-token-value";
 
 const rubric = {
@@ -49,6 +49,6 @@ test("HTML report removes secrets, escapes markup, and uses no hard-coded colors
 test("credential-shaped strings are redacted even when the key is unknown", () => {
   assert.equal(redactSecrets("Authorization: Bearer abcdefghijklmnop"), "[redacted]");
   assert.doesNotMatch(redactSecrets("key=sk-ant-abcdefghijklmnopqrstuv"), /abcdefghijkl/);
-  assert.doesNotMatch(redactSecrets("AIzaSyA1234567890abcdefghijklmnopqrstuv"), /AIza/);
+  assert.doesNotMatch(redactSecrets("AIza" + "SyA1234567890abcdefghijklmnopqrstuv"), /AIza/);
   assert.deepEqual(redactDeep({ a: [`x ${KEY}`], n: 3 }, [KEY]), { a: ["x [redacted]"], n: 3 });
 });
