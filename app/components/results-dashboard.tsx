@@ -13,6 +13,7 @@ import type {
   ClaimVerdict,
   CriterionStatus,
   EvaluationRubric,
+  JudgeTrust,
   QuantityOutcome,
 } from "@/lib/types";
 import {
@@ -178,9 +179,10 @@ interface DashboardProps {
   activeIndex: number;
   onActiveChange: (index: number) => void;
   history: RunRecord[];
+  judgeTrust?: JudgeTrust | null;
 }
 
-export function ResultsDashboard({ state, result, stale, activeIndex, onActiveChange, history }: DashboardProps) {
+export function ResultsDashboard({ state, result, stale, activeIndex, onActiveChange, history, judgeTrust }: DashboardProps) {
   if (state === "loading") {
     return (
       <Card title="Results" description="Scoring your outputs…">
@@ -272,15 +274,20 @@ export function ResultsDashboard({ state, result, stale, activeIndex, onActiveCh
             />
             <Kpi
               label="Judge reliability"
-              value="—"
-              pill={<StatusPill tone="neutral">Not measured</StatusPill>}
-              caption="Needs scores from two or more independent judges. See the panel below."
+              value={judgeTrust?.agreementScore == null ? "—" : String(judgeTrust.agreementScore)}
+              unit={judgeTrust?.agreementScore == null ? undefined : "% exact"}
+              pill={<StatusPill tone="neutral">{judgeTrust?.agreementScore == null ? "Not measured" : "Imported scores"}</StatusPill>}
+              caption={
+                judgeTrust?.agreementScore == null
+                  ? "Needs imported scores from two or more independent judges. Use the panel at the bottom of the page."
+                  : "Agreement among the judges you imported below. It says nothing about this answer's score."
+              }
             />
           </div>
         </div>
 
         <p className="caption">
-          How scoring works: the app matches words, numbers, and dates between the answer and your sources. It does not understand meaning, so treat the scores as a fast first check.
+          How scoring works: the app matches words, numbers, and dates between the answer and your sources. It does not understand meaning, so treat the scores as a fast first check. Every score here comes from the deterministic, offline evidence engine; no model judges the answer.
         </p>
       </div>
 
@@ -350,16 +357,22 @@ export function ResultsDashboard({ state, result, stale, activeIndex, onActiveCh
         eyebrow="Judge reliability and position bias"
         title="Can you trust the judging?"
         caption="Checks whether different judges agree, and whether answer order changes the score."
-        badge={<StatusPill tone="neutral">Not measured</StatusPill>}
+        badge={<StatusPill tone="neutral">{judgeTrust ? "Imported scores" : "Not measured"}</StatusPill>}
       >
         <div className="stack stack--tight">
           <p className="secondary">
             <strong>Judge agreement</strong> tells you how often independent judges give the same score. <strong>Position bias</strong> tells you whether an answer scores differently when it is shown first instead of second.
           </p>
           <p className="secondary">
-            Neither can be measured from one run, because this app scores answers by matching text and has no judges. Both need scores from at least two judges on the same items (position bias also needs each answer scored in both orders). Nothing is estimated or filled in for you.
+            {judgeTrust
+              ? "Showing the scores you imported in the judge panel at the bottom of the page. They are separate from this run: this app scores answers by matching text and has no judges of its own."
+              : "Neither can be measured from one run, because this app scores answers by matching text and has no judges. Both need scores from at least two judges on the same items (position bias also needs each answer scored in both positions). Nothing is estimated or filled in for you."}
           </p>
-          <p className="caption">The scoring engine reports these metrics when you supply judge scores; see the README.</p>
+          <p className="caption">
+            {judgeTrust
+              ? "Agreement, kappa, and the position-bias interval appear in the panel with their limits."
+              : "Paste or upload judge scores in the panel at the bottom of the page, or load one of its samples."}
+          </p>
         </div>
       </Disclosure>
 

@@ -21,11 +21,23 @@ interface UpstreamRequest {
 
 type Env = Record<string, string | undefined>;
 
+export interface RateLimitVerdict {
+  allowed: boolean;
+  retryAfterSeconds: number;
+}
+
+/** Anything that can count requests per key: the in-memory limiter, Upstash, or a custom store. */
+export interface RateLimitStore {
+  check(key: string, limit: number, windowMs: number, now: number): RateLimitVerdict | Promise<RateLimitVerdict>;
+}
+
 export interface LiveEvaluationDeps {
   env?: Env;
   fetch?: typeof fetch;
   now?: () => number;
-  limiter?: RateLimiter;
+  limiter?: RateLimitStore;
+  /** Used only for the distributed rate limiter's own calls. Defaults to the global fetch. */
+  rateLimitFetch?: typeof fetch;
 }
 
 const PROVIDERS: readonly Provider[] = ["openai", "anthropic", "gemini", "ollama"];
@@ -57,10 +69,10 @@ class HttpError extends Error {
 }
 
 /** Sliding-window counter kept in this process's memory. Each server instance counts separately. */
-export class RateLimiter {
+export class RateLimiter implements RateLimitStore {
   private hits = new Map<string, number[]>();
 
-  check(key: string, limit: number, windowMs: number, now: number): { allowed: boolean; retryAfterSeconds: number } {
+  check(key: string, limit: number, windowMs: number, now: number): RateLimitVerdict {
     const recent = (this.hits.get(key) ?? []).filter((time) => now - time < windowMs);
     if (recent.length >= limit) {
       this.hits.set(key, recent);
@@ -87,6 +99,97 @@ export class RateLimiter {
 
 const sharedLimiter = new RateLimiter();
 
+const UPSTASH_TIMEOUT_MS = 2_000;
+const MAX_UPSTASH_BYTES = 64 * 1024;
+
+/**
+ * Fixed-window counter in Upstash Redis (REST API), shared by every server instance.
+ * If Upstash is unreachable or answers with something unexpected, the check falls back to the
+ * in-memory limiter, so an outage degrades to per-instance limits instead of disabling them.
+ */
+export class UpstashRateLimiter implements RateLimitStore {
+  private baseUrl: string;
+  private token: string;
+  private fetchImpl: typeof fetch;
+  private fallback: RateLimitStore;
+
+  constructor(baseUrl: string, token: string, fetchImpl: typeof fetch = fetch, fallback: RateLimitStore = new RateLimiter()) {
+    this.baseUrl = baseUrl;
+    this.token = token;
+    this.fetchImpl = fetchImpl;
+    this.fallback = fallback;
+  }
+
+  async check(key: string, limit: number, windowMs: number, now: number): Promise<RateLimitVerdict> {
+    const window = Math.floor(now / windowMs);
+    const redisKey = `rubriccheck:rl:${createHash("sha256").update(key).digest("hex")}:${window}`;
+    try {
+      const count = await this.increment(redisKey, windowMs);
+      if (count <= limit) return { allowed: true, retryAfterSeconds: 0 };
+      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(((window + 1) * windowMs - now) / 1000)) };
+    } catch {
+      return this.fallback.check(key, limit, windowMs, now);
+    }
+  }
+
+  private async increment(redisKey: string, windowMs: number): Promise<number> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), UPSTASH_TIMEOUT_MS);
+    try {
+      const response = await this.fetchImpl(`${this.baseUrl}/pipeline`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
+        // The key is unique per window; the extra second keeps it alive until the window ends.
+        body: JSON.stringify([["INCR", redisKey], ["PEXPIRE", redisKey, String(windowMs + 1000)]]),
+        cache: "no-store",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("Rate limit store rejected the request.");
+      const text = await readLimited(response.body, MAX_UPSTASH_BYTES, () => new HttpError(UNEXPECTED_RESPONSE, 502));
+      const reply: unknown = JSON.parse(text);
+      const first = Array.isArray(reply) ? reply[0] : undefined;
+      const count = isRecord(first) ? first.result : undefined;
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
+        throw new Error("Rate limit store returned an unexpected response.");
+      }
+      return count;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function upstashBaseUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const plain = url.protocol === "https:" && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash;
+    return plain ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+let upstashCache: { signature: string; fetchImpl: typeof fetch; store: RateLimitStore } | undefined;
+
+/**
+ * Uses Upstash (or Vercel KV) when its REST URL and token are set and the URL is a plain https
+ * origin. Otherwise requests are counted in this process's memory.
+ */
+function resolveRateLimiter(env: Env, deps: LiveEvaluationDeps): RateLimitStore {
+  if (deps.limiter) return deps.limiter;
+  const url = (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL ?? "").trim();
+  const token = (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN ?? "").trim();
+  const baseUrl = url && token ? upstashBaseUrl(url) : null;
+  if (!baseUrl) return sharedLimiter;
+  const fetchImpl = deps.rateLimitFetch ?? fetch;
+  const signature = `${baseUrl}\n${token}`;
+  if (!upstashCache || upstashCache.signature !== signature || upstashCache.fetchImpl !== fetchImpl) {
+    upstashCache = { signature, fetchImpl, store: new UpstashRateLimiter(baseUrl, token, fetchImpl, sharedLimiter) };
+  }
+  return upstashCache.store;
+}
+
 function nonNegativeInteger(raw: string | undefined, fallback: number): number {
   const value = raw?.trim();
   if (!value || !/^\d{1,9}$/.test(value)) return fallback;
@@ -108,8 +211,14 @@ function digest(value: string): Buffer {
   return createHash("sha256").update(value).digest();
 }
 
-function requireToken(request: Request, token: string | undefined) {
-  if (!token) return;
+function requireAuth(request: Request, env: Env, token: string | undefined) {
+  if (!token) {
+    const optedOut = (env.RUBRICCHECK_ALLOW_UNAUTHENTICATED ?? "").trim() === "1";
+    if (env.NODE_ENV === "production" && !optedOut) {
+      throw new HttpError("The server requires authentication but has no access token configured.", 503);
+    }
+    return;
+  }
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
   const provided = match?.[1] ?? "";
   if (!timingSafeEqual(digest(provided), digest(token))) {
@@ -384,7 +493,7 @@ export async function handleLiveEvaluation(request: Request, deps: LiveEvaluatio
     if (limit > 0) {
       const windowSeconds = nonNegativeInteger(env.RUBRICCHECK_RATE_WINDOW_SECONDS, DEFAULT_RATE_WINDOW_SECONDS) || DEFAULT_RATE_WINDOW_SECONDS;
       const windowMs = windowSeconds * 1000;
-      const verdict = (deps.limiter ?? sharedLimiter).check(
+      const verdict = await resolveRateLimiter(env, deps).check(
         clientKey(request, env),
         limit,
         windowMs,
@@ -396,7 +505,7 @@ export async function handleLiveEvaluation(request: Request, deps: LiveEvaluatio
         });
       }
     }
-    requireToken(request, token);
+    requireAuth(request, env, token);
 
     const input = parseRequest(await readJsonBody(request));
     secrets.push(input.apiKey);

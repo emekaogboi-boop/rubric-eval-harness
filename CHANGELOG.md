@@ -4,6 +4,86 @@ All notable changes are listed here, newest first.
 
 ## Unreleased
 
+### Added (web app: JudgeTrust and position-bias workflow)
+- A full-width **Judge reliability and position bias** panel (`app/components/judge-trust-panel.tsx`).
+  Paste JSON, upload a `.json` file, or load a sample trial (balanced crossover, too few
+  items, fixed order only, invalid input). The input is validated on every edit by
+  `analyzeJudgeTrust`, and the first problem is shown as an error with its score index.
+  Nothing is analysed until the input is valid.
+- Results show exact agreement, tolerance agreement, weighted kappa, and position bias, each
+  with an Available or Not available badge and the engine's reason. Position bias shows the
+  paired A minus B mean, standard deviation, 95% interval (only with 5 or more pairs from 5 or
+  more items), AB/BA counts, and a per-pair table. Limitations the engine found in the data
+  are listed next to the statistical limits that always apply.
+- Score range and tolerance fields, a 1,000,000-character and 20,000-score input cap, and a
+  strict wrapper format (an array, or an object with only `scores`).
+- `lib/judge-input.ts` (parse and validate, never throws), `lib/judge-presets.ts` (made-up
+  sample trials), and `tests/judge-input.test.mjs` (8 tests, including a check that the panel,
+  primitives, and page contain no hard-coded colors).
+- The dashboard's judge reliability card shows exact agreement once scores are imported,
+  labelled as coming from the imported scores. Exported reports are unchanged and still say
+  judge trust was not measured.
+- A geometric brand mark: `app/icon.svg` for the browser tab and a `BrandMark` component in
+  the header. The header mark reads `--primary`, `--accent`, and `--on-primary`; the standalone
+  SVG declares those three values once in its own `:root` because it can't read page CSS.
+- `npm test` grew from 54 to 62 tests.
+
+### Changed (JudgeTrust position bias, both languages)
+- Position-bias analysis now supports randomized crossover tracking. Judge scores accept
+  `trialId`, `runId`, `position`, and `order` (`AB` or `BA`). Repeated trials of one
+  (item, judge) are averaged per position before the paired difference, so they count as
+  one independent pair. `positionBias.trials` is replaced by `units`, with `itemCount`,
+  `observationCount`, and `orderCounts` added.
+- The 95% interval and `significant` are reported only with at least 5 independent pairs
+  from at least 5 distinct items. Otherwise they stay `null` and `metricAvailability`
+  says why. Limitations now flag repeated trials, judges sharing items, and a fixed
+  presentation order.
+- Repeated scores from one judge in a non-position cell are averaged before agreement and
+  kappa. Duplicate detection includes `trialId`.
+- `lib/engine.ts` and `engine/evaluator.py` still produce identical output; the parity
+  fixtures now cover crossover trials and trial validation.
+
+### Security (public API deployment)
+- With `NODE_ENV=production` and no `RUBRICCHECK_API_TOKEN`, the endpoint now refuses
+  every request (503) unless `RUBRICCHECK_ALLOW_UNAUTHENTICATED=1` is set. The opt-out
+  never weakens a configured token.
+- Distributed rate limiting through Upstash Redis REST (`UPSTASH_REDIS_REST_URL`,
+  `UPSTASH_REDIS_REST_TOKEN`, or the `KV_REST_API_*` names), behind a `RateLimitStore`
+  interface. It falls back to the in-memory limiter when the store is unset, misconfigured,
+  unreachable, or returns an unexpected reply.
+- New `tests/security.test.mjs` covers unauthenticated production requests, concurrent
+  bursts, forged forwarding headers, token guessing, the distributed limiter and its
+  fallbacks, SSRF through Ollama URLs, model names, provider fields, and redirects.
+- Python tests grew from 77 to 83 and `npm test` from 32 to 54.
+
+### Changed (engine, both languages)
+- Prohibition criteria ("Do not ...") check negation in the clause that carries the
+  prohibited terms, so a "not" in an unrelated clause no longer masks a violation. When
+  the terms are spread across clauses, the whole claim is judged as before.
+- RubricDoctor reports reused criterion IDs as a new `duplicate_criterion_id` warning
+  (one per ID). `weight_mismatch` now covers only invalid weights and a total that
+  differs from `totalWeight`, and its message lists the offending criteria.
+- Negative-constraint rewrites and suggested fixes are built from the criterion's own
+  quantities, key terms, and `evidenceSourceIds` instead of one generic sentence.
+- Every result carries `evaluationMode` and `scoreProvenance`, and every criterion has
+  `provenance`. `deterministic` stays the default. `model_judge` mode accepts optional
+  outside-judge metadata (`modelJudge`) that is reported as advisory and never changes a
+  score. Reports and the results dashboard state the mode.
+- Rubric warnings gain a one-click fix for duplicate criterion IDs in the web app.
+
+### Changed (benchmark)
+- Both engines echo each record's `id`. `benchmarks/run_benchmark.py` now checks section
+  names, record counts, ID order, and key sets before comparing, and fails with a clear
+  message (exit `1`) on a missing, extra, reordered, or differently shaped record.
+- Parity fixtures cover prohibition masking, duplicate IDs, context-aware rewrites, and
+  both evaluation modes, crossover trials, and trial validation (73 answers, 51 rubric
+  and judge fixtures).
+- Benchmark results for this release (Python 3.15.2, Node 26.13.1): accuracy 0.922 (47/51
+  labeled claims), macro precision 0.921, recall 0.875, F1 0.873; `unsupported` recall is
+  0.500. TypeScript/Python parity is identical on 73/73 answers and 51 rubric and judge
+  fixtures, with 0 differences. Accuracy did not change from the previous release.
+- Python tests grew from 47 to 77 and `npm test` from 25 to 32 (new `tests/engine.test.mjs`).
+
 ### Security
 - The live endpoint's Ollama access is pinned to the exact `OLLAMA_BASE_URL` origin.
   Request-supplied URLs must match it, so other localhost ports, internal hosts, and

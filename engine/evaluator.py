@@ -171,6 +171,16 @@ RUBRIC_SCORE_WEIGHT = 0.6
 CLAIM_SCORE_WEIGHT = 0.4
 SATISFIED_THRESHOLD = 0.75
 RUBRIC_SCALES = ("1-5", "1-10", "pass_fail")
+# Scoring is always deterministic and offline. "model_judge" only attaches metadata that an
+# outside judge produced; it is reported next to the scores and never blended into them.
+EVALUATION_MODES = ("deterministic", "model_judge")
+DETERMINISTIC_PROVENANCE = "deterministic_evidence"
+MODEL_JUDGE_PROVENANCE = "model_judge"
+SCORE_PROVENANCE = {
+    "claimVerificationScore": DETERMINISTIC_PROVENANCE,
+    "rubricScore": DETERMINISTIC_PROVENANCE,
+    "overallQualityScore": DETERMINISTIC_PROVENANCE,
+}
 
 
 def _js_trim(text: str) -> str:
@@ -211,7 +221,33 @@ def _js_number(value: float) -> str:
     return sign + body
 
 
-def _rewrite_description(description: str) -> str:
+def _negative_constraint_clause(criterion: dict[str, Any]) -> str:
+    """A "do not ..." clause built from what this criterion actually asks for."""
+    expected = criterion.get("expectedOutcome")
+    text = " ".join(
+        [
+            str(criterion.get("name", "")),
+            str(criterion.get("description", "")),
+            expected if isinstance(expected, str) else "",
+        ]
+    )
+    quantities, masked = _extract_quantities(text)
+    values = list(dict.fromkeys(quantity.raw for quantity in quantities))[:3]
+    vague_words = {term for term in VAGUE_TERMS if " " not in term}
+    terms = [term for term in _criterion_terms(masked) if term not in vague_words][:3]
+    source_ids = criterion.get("evidenceSourceIds")
+    allowed = [item for item in source_ids if isinstance(item, str)] if isinstance(source_ids, list) else []
+    scope = f"sources {', '.join(allowed)}" if allowed else "the supplied sources"
+    if values:
+        return f"do not change or contradict {', '.join(values)} as stated in {scope}"
+    if terms:
+        quoted = ", ".join(f'"{term}"' for term in terms)
+        return f"do not make claims about {quoted} that {scope} do not support"
+    return "do not add unsupported claims or contradict the supplied requirements"
+
+
+def _rewrite_description(criterion: dict[str, Any]) -> str:
+    description = str(criterion.get("description", ""))
     replacements = (
         (r"\bgood\b", "meets the stated requirement"),
         (r"\bclear\b", "states the required information directly"),
@@ -226,9 +262,7 @@ def _rewrite_description(description: str) -> str:
     for pattern, replacement in replacements:
         improved = re.sub(pattern, replacement, improved, flags=re.IGNORECASE | re.ASCII)
     if not NEGATIVE_CONSTRAINT.search(improved):
-        improved = _js_trim(improved).rstrip(". ") + (
-            "; do not add unsupported claims or contradict the supplied requirements."
-        )
+        improved = f"{_js_trim(improved).rstrip('. ')}; {_negative_constraint_clause(criterion)}."
     return improved
 
 
@@ -246,15 +280,14 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         raise ValueError("Rubric totalWeight must be a finite number.")
     warnings: list[dict[str, Any]] = []
     rewrites: list[dict[str, str]] = []
-    seen_ids: set[str] = set()
+    id_counts: dict[str, int] = {}
     invalid_weight_ids: list[str] = []
     total_weight = 0.0
 
     for criterion in criteria:
-        criterion_id = str(criterion.get("id", ""))
-        if criterion_id in seen_ids:
-            invalid_weight_ids.append(criterion_id)
-        seen_ids.add(criterion_id)
+        raw_id = criterion.get("id")
+        criterion_id = "" if raw_id is None else str(raw_id)
+        id_counts[criterion_id] = id_counts.get(criterion_id, 0) + 1
         weight = criterion.get("weight")
         if (
             not isinstance(weight, (int, float))
@@ -293,12 +326,13 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                 {
                     "criterionId": criterion_id,
                     "original": description,
-                    "improved": _rewrite_description(description),
+                    "improved": _rewrite_description(criterion),
                     "reason": "The rewrite replaces vague language with observable requirements and an explicit constraint.",
                 }
             )
 
         if not NEGATIVE_CONSTRAINT.search(text):
+            clause = _negative_constraint_clause(criterion)
             warnings.append(
                 {
                     "id": f"negative-{criterion_id}",
@@ -306,7 +340,7 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                     "severity": "medium",
                     "message": f'Criterion "{name}" does not state what the response must avoid.',
                     "criterionIds": [criterion_id],
-                    "suggestedFix": "Add a relevant prohibition, such as not inventing facts or contradicting the source.",
+                    "suggestedFix": f"Add a prohibition tied to this criterion, for example: {clause}.",
                 }
             )
             if not matched:
@@ -314,33 +348,51 @@ def lint_rubric(rubric: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                     {
                         "criterionId": criterion_id,
                         "original": description,
-                        "improved": _rewrite_description(description),
-                        "reason": "The rewrite adds a relevant negative constraint.",
+                        "improved": _rewrite_description(criterion),
+                        "reason": f"The rewrite adds a negative constraint drawn from this criterion: {clause}.",
                     }
                 )
 
+    for duplicate_id, count in id_counts.items():
+        if count > 1:
+            warnings.append(
+                {
+                    "id": f"duplicate-id-{duplicate_id}",
+                    "code": "duplicate_criterion_id",
+                    "severity": "high",
+                    "message": (
+                        f'Criterion ID "{duplicate_id}" is used by {count} criteria, '
+                        "so their scores cannot be told apart."
+                    ),
+                    "criterionIds": [duplicate_id],
+                    "suggestedFix": f'Give each criterion that uses the ID "{duplicate_id}" its own unique ID.',
+                }
+            )
+
     declared_weight = rubric.get("totalWeight")
-    if invalid_weight_ids or (
-        declared_weight is not None and abs(total_weight - declared_weight) > 1e-9
-    ):
-        unique_ids = list(dict.fromkeys(invalid_weight_ids))
+    mismatched = declared_weight is not None and abs(total_weight - declared_weight) > 1e-9
+    if invalid_weight_ids or mismatched:
+        invalid_weight_ids = list(dict.fromkeys(invalid_weight_ids))
+        messages: list[str] = []
+        fixes: list[str] = []
+        if invalid_weight_ids:
+            listed = ", ".join(f'"{item}"' for item in invalid_weight_ids)
+            messages.append(f"Criteria with a missing, non-finite, or non-positive weight: {listed}.")
+            fixes.append("Give every listed criterion a finite positive weight.")
+        if mismatched:
+            messages.append(
+                f"Criterion weights total {_js_number(total_weight)}, but the rubric declares "
+                f"{_js_number(declared_weight)}."
+            )
+            fixes.append(f"Adjust the criterion weights so they sum to {_js_number(declared_weight)}.")
         warnings.append(
             {
                 "id": "weight-mismatch",
                 "code": "weight_mismatch",
                 "severity": "high",
-                "message": (
-                    f"Criterion weights total {_js_number(total_weight)}, but the rubric declares "
-                    f"{_js_number(declared_weight)}."
-                    if declared_weight is not None
-                    else "Criterion weights must be unique, finite, positive values."
-                ),
-                "criterionIds": unique_ids,
-                "suggestedFix": (
-                    f"Adjust the criterion weights so they sum to {_js_number(declared_weight)}."
-                    if declared_weight is not None
-                    else "Give every criterion a unique ID and a finite positive weight."
-                ),
+                "message": " ".join(messages),
+                "criterionIds": invalid_weight_ids,
+                "suggestedFix": " ".join(fixes),
             }
         )
     return {"warnings": warnings, "rewrites": rewrites}
@@ -774,6 +826,26 @@ def _check_expected(expected: _Quantity, claims: list[dict[str, Any]]) -> tuple[
     return ("absent", None) if conflicting is None else ("conflict", conflicting)
 
 
+def _has_negation(text: str) -> bool:
+    return any(_is_negation(token) or token == "avoid" for token in _tokenize(text))
+
+
+def _asserts_prohibited(claim: str, topic_terms: list[str]) -> bool:
+    """True when a clause that carries the prohibited terms is not itself negated.
+
+    A "not" in an unrelated clause ("it did not miss, but revenue will grow") must not
+    excuse the clause that makes the prohibited statement. When the terms are spread
+    over several clauses, no single clause qualifies and the whole claim is judged.
+    """
+    needed = min(2, len(topic_terms))
+    scoped = [
+        clause
+        for clause in CLAUSE_SPLIT.split(claim)
+        if sum(1 for term in topic_terms if _stem(term) in _stem_set(clause)) >= needed
+    ]
+    return any(not _has_negation(clause) for clause in (scoped or [claim]))
+
+
 def _evaluate_criterion(
     criterion: dict[str, Any], claims: list[dict[str, Any]], sources: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -824,13 +896,7 @@ def _evaluate_criterion(
     relevant_ids = [claim["claimId"] for claim in relevant]
 
     if is_prohibition:
-        violations = [
-            claim
-            for claim in relevant
-            if not any(
-                _is_negation(token) or token == "avoid" for token in _tokenize(claim["claim"])
-            )
-        ]
+        violations = [claim for claim in relevant if _asserts_prohibited(claim["claim"], topic_terms)]
         if violations:
             ids = [claim["claimId"] for claim in violations]
             return outcome(
@@ -979,6 +1045,7 @@ def evaluate_rubric(
                 "supportingEvidence": result["supportingEvidence"],
                 "missingEvidence": result["missingEvidence"],
                 "relevantClaimIds": result["relevantClaimIds"],
+                "provenance": DETERMINISTIC_PROVENANCE,
             }
         )
     return {
@@ -987,9 +1054,52 @@ def evaluate_rubric(
     }
 
 
+def resolve_evaluation_mode(mode: Any, model_judge: Any) -> tuple[str, dict[str, Any] | None]:
+    """Validate the evaluation mode and normalize optional model-judge metadata."""
+    resolved = "deterministic" if mode is None else mode
+    if resolved not in EVALUATION_MODES:
+        raise ValueError("Evaluation mode must be deterministic or model_judge.")
+    if resolved == "deterministic":
+        if model_judge is not None:
+            raise ValueError("modelJudge metadata requires evaluationMode model_judge.")
+        return resolved, None
+    if not isinstance(model_judge, dict):
+        raise ValueError("evaluationMode model_judge requires modelJudge metadata.")
+    record: dict[str, Any] = {}
+    for field in ("provider", "model"):
+        value = model_judge.get(field)
+        if not isinstance(value, str) or not _js_trim(value):
+            raise ValueError(f"modelJudge.{field} must be a non-empty string.")
+        record[field] = _js_trim(value)
+    for field in ("promptVersion", "rationale"):
+        value = model_judge.get(field)
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValueError(f"modelJudge.{field} must be a string.")
+            record[field] = value
+    score = model_judge.get("score")
+    if score is not None:
+        if (
+            not isinstance(score, (int, float))
+            or isinstance(score, bool)
+            or not isfinite(score)
+            or not 0 <= score <= 100
+        ):
+            raise ValueError("modelJudge.score must be a number from 0 to 100.")
+        record["score"] = score
+    record["provenance"] = MODEL_JUDGE_PROVENANCE
+    record["affectsScore"] = False
+    return resolved, record
+
+
 def evaluate_answer(
-    answer: str, sources: list[dict[str, Any]], rubric: dict[str, Any] | None = None
+    answer: str,
+    sources: list[dict[str, Any]],
+    rubric: dict[str, Any] | None = None,
+    mode: str | None = None,
+    model_judge: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    resolved_mode, judge_record = resolve_evaluation_mode(mode, model_judge)
     claims = assess_claims(answer, sources)
     claim_score = _claim_verification_score(claims)
     if rubric and rubric.get("criteria"):
@@ -1002,13 +1112,18 @@ def evaluate_answer(
         if rubric_score is None
         else _round_half_up(RUBRIC_SCORE_WEIGHT * rubric_score + CLAIM_SCORE_WEIGHT * claim_score)
     )
-    return {
+    result = {
         "claims": claims,
         "criteria": scored["criteria"],
         "claimVerificationScore": claim_score,
         "rubricScore": rubric_score,
         "overallQualityScore": overall,
+        "evaluationMode": resolved_mode,
+        "scoreProvenance": dict(SCORE_PROVENANCE),
     }
+    if judge_record is not None:
+        result["modelJudge"] = judge_record
+    return result
 
 
 DEFAULT_SCORE_RANGE = {"min": 0, "max": 100}
@@ -1075,7 +1190,7 @@ def _resolve_judge_options(options: dict[str, Any]) -> tuple[dict[str, Any], flo
 def _validate_judge_scores(scores: Any, score_range: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(scores, list) or not scores:
         raise ValueError("At least one judge score is required.")
-    seen: dict[tuple[str, str, str, str | None], int] = {}
+    seen: dict[tuple[str, str, str, str | None, str | None], int] = {}
     valid = []
     for index, entry in enumerate(scores):
         if not isinstance(entry, dict):
@@ -1088,6 +1203,14 @@ def _validate_judge_scores(scores: Any, score_range: dict[str, Any]) -> list[dic
             raise ValueError(
                 f"Judge score at index {index} has position {json.dumps(position)}; use \"A\" or \"B\"."
             )
+        trial_id = _require_id(entry["trialId"], "trialId", index) if "trialId" in entry else None
+        order = entry.get("order") if "order" in entry else None
+        if "order" in entry and order not in ("AB", "BA"):
+            raise ValueError(
+                f"Judge score at index {index} has order {json.dumps(order)}; use \"AB\" or \"BA\"."
+            )
+        if order is not None and position is None:
+            raise ValueError(f"Judge score at index {index} sets an order without a position.")
         score = entry.get("score")
         if score is None:
             raise ValueError(f"Judge score at index {index} is missing a score.")
@@ -1098,15 +1221,24 @@ def _validate_judge_scores(scores: Any, score_range: dict[str, Any]) -> list[dic
                 f"Judge score at index {index} is {_js_number(score)}, outside the allowed range "
                 f"{_js_number(score_range['min'])} to {_js_number(score_range['max'])}."
             )
-        key = (judge_id, item_id, run_id, position)
+        key = (judge_id, item_id, run_id, position, trial_id)
         if key in seen:
+            trial = "" if trial_id is None else f", trial {trial_id}"
             raise ValueError(
                 f"Judge score at index {index} duplicates index {seen[key]} (judge {judge_id}, "
-                f"item {item_id}, run {run_id}, position {position or 'none'})."
+                f"item {item_id}, run {run_id}, position {position or 'none'}{trial})."
             )
         seen[key] = index
         valid.append(
-            {"judgeId": judge_id, "itemId": item_id, "runId": run_id, "position": position, "score": score}
+            {
+                "judgeId": judge_id,
+                "itemId": item_id,
+                "runId": run_id,
+                "position": position,
+                "trialId": trial_id,
+                "order": order,
+                "score": score,
+            }
         )
     return valid
 
@@ -1129,36 +1261,52 @@ def _weighted_kappa(pairs: list[tuple[float, float]]) -> tuple[float | None, str
 
 
 def _analyze_position_bias(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    # Repeated trials of one (item, judge) are averaged per position first, so they count as one pair.
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
     tagged = 0
     for entry in entries:
         if entry["position"] is None:
             continue
         tagged += 1
-        key = (entry["itemId"], entry["judgeId"], entry["runId"])
-        group = groups.setdefault(key, {"item": entry})
-        group[entry["position"]] = entry["score"]
-    trials = [
-        {
-            "itemId": group["item"]["itemId"],
-            "judgeId": group["item"]["judgeId"],
-            "runId": group["item"]["runId"],
-            "scoreA": group["A"],
-            "scoreB": group["B"],
-            "delta": group["A"] - group["B"],
-        }
-        for group in groups.values()
-        if "A" in group and "B" in group
-    ]
-    deltas = [trial["delta"] for trial in trials]
+        group = groups.setdefault(
+            (entry["itemId"], entry["judgeId"]),
+            {"itemId": entry["itemId"], "judgeId": entry["judgeId"], "A": [], "B": [], "orders": []},
+        )
+        group[entry["position"]].append(entry["score"])
+        group["orders"].append(entry["order"])
+    order_counts = {"AB": 0, "BA": 0, "unspecified": 0}
+    observation_count = 0
+    deltas: list[float] = []
+    units = []
+    for group in groups.values():
+        if not group["A"] or not group["B"]:
+            continue
+        mean_a = _ordered_sum(group["A"]) / len(group["A"])
+        mean_b = _ordered_sum(group["B"]) / len(group["B"])
+        deltas.append(mean_a - mean_b)
+        observation_count += len(group["A"]) + len(group["B"])
+        for order in group["orders"]:
+            order_counts[order or "unspecified"] += 1
+        units.append(
+            {
+                "itemId": group["itemId"],
+                "judgeId": group["judgeId"],
+                "scoreA": _round_to(mean_a, 10000),
+                "scoreB": _round_to(mean_b, 10000),
+                "countA": len(group["A"]),
+                "countB": len(group["B"]),
+                "delta": _round_to(mean_a - mean_b, 10000),
+            }
+        )
     count = len(deltas)
+    item_count = len({unit["itemId"] for unit in units})
     mean = _ordered_sum(deltas) / count if count else None
     deviation = None
     if mean is not None and count >= 2:
         deviation = sqrt(_ordered_sum([(delta - mean) * (delta - mean) for delta in deltas]) / (count - 1))
     interval = None
     significant = None
-    if mean is not None and deviation is not None and count >= MIN_INTERVAL_PAIRS:
+    if mean is not None and deviation is not None and count >= MIN_INTERVAL_PAIRS and item_count >= MIN_INTERVAL_PAIRS:
         margin = (_t_critical_95(count - 1) * deviation) / sqrt(count)
         lower = mean - margin
         upper = mean + margin
@@ -1170,8 +1318,11 @@ def _analyze_position_bias(entries: list[dict[str, Any]]) -> dict[str, Any]:
         }
     return {
         "sampleSize": count,
-        "unpairedCount": tagged - count * 2,
-        "trials": trials,
+        "itemCount": item_count,
+        "observationCount": observation_count,
+        "unpairedCount": tagged - observation_count,
+        "orderCounts": order_counts,
+        "units": units,
         "meanDelta": None if mean is None else _round_to(mean, 10000),
         "standardDeviation": None if deviation is None else _round_to(deviation, 10000),
         "confidenceInterval": interval,
@@ -1185,18 +1336,30 @@ def analyze_judge_trust(
     score_range, tolerance = _resolve_judge_options(options or {})
     entries = _validate_judge_scores(scores, score_range)
 
-    cells: dict[tuple[str, str, str | None], list[dict[str, Any]]] = {}
+    # A judge who scored the same cell more than once (distinct trialIds) counts once, by mean score.
+    raw_cells: dict[tuple[str, str, str | None], dict[str, list[float]]] = {}
     for entry in entries:
-        cells.setdefault((entry["itemId"], entry["runId"], entry["position"]), []).append(entry)
+        by_judge = raw_cells.setdefault((entry["itemId"], entry["runId"], entry["position"]), {})
+        by_judge.setdefault(entry["judgeId"], []).append(entry["score"])
+    averaged = 0
+    cells: list[list[dict[str, Any]]] = []
+    for by_judge in raw_cells.values():
+        cell = []
+        for judge_id, values in by_judge.items():
+            averaged += len(values) - 1
+            cell.append(
+                {"judgeId": judge_id, "score": _ordered_sum(values) / len(values), "scoreCount": len(values)}
+            )
+        cells.append(cell)
     judge_ids = list(dict.fromkeys(entry["judgeId"] for entry in entries))
     run_count = len({entry["runId"] for entry in entries})
 
     comparisons = exact = within_tolerance = sample_size = unmatched = 0
     cell_variances: list[float] = []
     kappa_pairs: list[tuple[float, float]] = []
-    for cell in cells.values():
+    for cell in cells:
         if len(cell) < 2:
-            unmatched += len(cell)
+            unmatched += sum(entry["scoreCount"] for entry in cell)
             continue
         sample_size += 1
         values = [entry["score"] for entry in cell]
@@ -1228,18 +1391,25 @@ def analyze_judge_trust(
         kappa_reason = (
             f"Weighted kappa needs at least {MIN_KAPPA_COMPARISONS} paired comparisons; found {comparisons}."
         )
-    elif any(not float(entry["score"]).is_integer() for entry in entries):
+    elif any(not float(entry["score"]).is_integer() for entry in entries) or any(
+        not float(value).is_integer() for pair in kappa_pairs for value in pair
+    ):
         kappa_reason = "Weighted kappa needs whole-number scores."
     else:
         kappa, kappa_reason = _weighted_kappa(kappa_pairs)
 
     position_bias = _analyze_position_bias(entries)
-    bias_reason = (
-        f"A confidence interval needs at least {MIN_INTERVAL_PAIRS} complete position A/B pairs; "
-        f"found {position_bias['sampleSize']}."
-        if position_bias["confidenceInterval"] is None
-        else None
-    )
+    bias_reason = None
+    if position_bias["sampleSize"] < MIN_INTERVAL_PAIRS:
+        bias_reason = (
+            f"A confidence interval needs at least {MIN_INTERVAL_PAIRS} independent (item, judge) "
+            f"position A/B pairs; found {position_bias['sampleSize']}."
+        )
+    elif position_bias["itemCount"] < MIN_INTERVAL_PAIRS:
+        bias_reason = (
+            f"A confidence interval needs pairs from at least {MIN_INTERVAL_PAIRS} distinct items; "
+            f"found {position_bias['itemCount']}."
+        )
 
     limitations: list[str] = []
     if unmatched > 0:
@@ -1247,10 +1417,30 @@ def analyze_judge_trust(
             f"{unmatched} score(s) had no other judge on the same item, run, and position "
             "and were left out of agreement."
         )
+    if averaged > 0:
+        limitations.append(
+            f"{averaged} repeated score(s) from the same judge were averaged within their "
+            "item/run/position cell before agreement was computed."
+        )
     if position_bias["unpairedCount"] > 0:
         limitations.append(
             f"{position_bias['unpairedCount']} position-tagged score(s) had no counterpart in the "
-            "other position and were left out of the bias trials."
+            "other position and were left out of the bias pairs."
+        )
+    if position_bias["observationCount"] > position_bias["sampleSize"] * 2:
+        limitations.append(
+            f"{position_bias['observationCount']} position-tagged scores were averaged into "
+            f"{position_bias['sampleSize']} (item, judge) pair(s); repeated trials count once."
+        )
+    if position_bias["sampleSize"] > position_bias["itemCount"]:
+        limitations.append(
+            "Several judges scored the same item, so their position pairs are correlated; "
+            "treat the bias interval as approximate."
+        )
+    if (position_bias["orderCounts"]["AB"] > 0) != (position_bias["orderCounts"]["BA"] > 0):
+        limitations.append(
+            "Every trial with a recorded order used the same A/B order, so a position effect "
+            "cannot be separated from an order effect."
         )
     if 0 < sample_size < SMALL_SAMPLE_CELLS:
         limitations.append(
@@ -1262,8 +1452,6 @@ def analyze_judge_trust(
             "Comparisons that share an item, run, or judge are treated as independent, "
             "so agreement figures are descriptive."
         )
-    if position_bias["confidenceInterval"] is not None:
-        limitations.append("The position-bias interval treats each item/judge/run pair as an independent trial.")
 
     def percent(count: int) -> int:
         return _round_half_up((count / comparisons) * 100)
@@ -1315,6 +1503,7 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
     rubric = suite.get("rubric", {"criteria": []})
     rubric_doctor = lint_rubric(rubric)
     _validate_rubric(rubric)
+    suite_mode = suite.get("evaluationMode")
     results = []
     for output in outputs:
         if not isinstance(output, dict):
@@ -1322,7 +1511,7 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
         answer = output.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise ValueError("Each model output must contain a non-empty answer.")
-        evaluation = evaluate_answer(answer, sources, rubric)
+        evaluation = evaluate_answer(answer, sources, rubric, suite_mode, output.get("modelJudge"))
         results.append(
             {
                 "modelId": output.get("modelId", "answer"),
@@ -1337,6 +1526,8 @@ def evaluate_suite(suite: dict[str, Any]) -> dict[str, Any]:
         "score": min(result["overallQualityScore"] for result in results),
         "claimVerificationScore": min(result["claimVerificationScore"] for result in results),
         "rubricScore": min(rubric_scores) if rubric_scores else None,
+        "evaluationMode": results[0]["evaluationMode"],
+        "scoreProvenance": {"score": DETERMINISTIC_PROVENANCE, **SCORE_PROVENANCE},
         "answers": results,
         "rubricDoctor": rubric_doctor,
     }
@@ -1412,6 +1603,29 @@ def render_html_report(report: dict[str, Any], passed: bool, threshold: float) -
         )
     title = _escape(report["title"])
     state = "PASS" if passed else "FAIL"
+    mode = report.get("evaluationMode", "deterministic")
+    judge_notes = "".join(
+        f"<li>{_escape(answer['label'])}: judge {_escape(answer['modelJudge']['provider'])} / "
+        f"{_escape(answer['modelJudge']['model'])}"
+        + (
+            f", reported score {_escape(answer['modelJudge']['score'])}"
+            if "score" in answer["modelJudge"]
+            else ""
+        )
+        + "</li>"
+        for answer in report["answers"]
+        if "modelJudge" in answer
+    )
+    provenance = (
+        f"<p><small>Evaluation mode: {_escape(mode)}. Every score in this report comes from the offline, "
+        "evidence-grounded engine.</small></p>"
+        + (
+            "<p><small>Model-judge metadata is advisory and is not part of any score:</small></p>"
+            f"<ul>{judge_notes}</ul>"
+            if judge_notes
+            else ""
+        )
+    )
     raw_json = _escape(json.dumps(report, indent=2, ensure_ascii=False))
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -1421,6 +1635,7 @@ def render_html_report(report: dict[str, Any], passed: bool, threshold: float) -
         f"<p>Suite score: {_escape(report['score'])} / 100 (minimum {_escape(f'{threshold:g}')})</p>"
         "<p><small>Verdicts come from a lexical and numeric matching heuristic. "
         "They are not semantic entailment or an LLM judgment.</small></p>"
+        f"{provenance}"
         "<table><thead><tr><th>Answer</th><th>Overall</th><th>Rubric</th><th>Claim verification</th>"
         "<th>Claims</th></tr></thead>"
         f"<tbody>{''.join(summary_rows)}</tbody></table>"

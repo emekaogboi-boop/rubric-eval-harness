@@ -127,6 +127,42 @@
         "scale": "1-10",
         "criteria": [{"id": "revenue", "name": "Revenue", "description": "Report revenue.", "weight": 4}]
       }
+    },
+    {
+      "id": "prohibition-negation-in-unrelated-clause",
+      "sources": [{"id": "s1", "title": "Earnings", "content": "Revenue was $2.4 billion."}],
+      "answer": "Revenue was $2.4 billion. The company did not miss targets, but future revenue growth will continue. Analysts never expected a miss; revenue growth is forecast to rise.",
+      "rubric": {
+        "criteria": [
+          {"id": "no-forecast", "name": "No forecast", "description": "Do not forecast future revenue growth.", "weight": 1}
+        ]
+      }
+    },
+    {
+      "id": "prohibition-negated-clause-is-excused",
+      "sources": [{"id": "s1", "title": "Earnings", "content": "Revenue was $2.4 billion."}],
+      "answer": "Revenue was $2.4 billion. We do not forecast future revenue growth, and revenue was $2.4 billion. It is not possible to forecast revenue growth here.",
+      "rubric": {
+        "criteria": [
+          {"id": "no-forecast", "name": "No forecast", "description": "Do not forecast future revenue growth.", "weight": 1}
+        ]
+      }
+    },
+    {
+      "id": "evaluation-mode-model-judge-metadata",
+      "sources": [{"id": "s1", "title": "Earnings", "content": "Revenue was $2.4 billion."}],
+      "answer": "Revenue was $2.4 billion.",
+      "evaluationMode": "model_judge",
+      "modelJudge": {"provider": "  openai ", "model": "gpt-judge", "promptVersion": "v3", "score": 62.5, "rationale": "Reads fine."},
+      "rubric": {
+        "criteria": [{"id": "revenue", "name": "Revenue", "description": "Report revenue.", "expectedOutcome": "Revenue was $2.4 billion", "weight": 1}]
+      }
+    },
+    {
+      "id": "evaluation-mode-explicit-deterministic",
+      "sources": [{"id": "s1", "title": "Earnings", "content": "Revenue was $2.4 billion."}],
+      "answer": "Revenue was $2.4 billion.",
+      "evaluationMode": "deterministic"
     }
   ],
   "rubrics": [
@@ -234,6 +270,52 @@
     {
       "id": "empty-rubric",
       "rubric": {"criteria": []}
+    },
+    {
+      "id": "duplicate-ids-with-valid-weights",
+      "rubric": {
+        "totalWeight": 3,
+        "criteria": [
+          {"id": "dup", "name": "One", "description": "Never invent facts.", "weight": 1},
+          {"id": "dup", "name": "Two", "description": "Never invent facts.", "weight": 1},
+          {"id": "dup", "name": "Three", "description": "Never invent facts.", "weight": 1},
+          {"id": "other", "name": "Four", "description": "Never invent facts.", "weight": 0.5}
+        ]
+      }
+    },
+    {
+      "id": "duplicate-and-invalid-weight-together",
+      "rubric": {
+        "totalWeight": 4,
+        "criteria": [
+          {"id": "a", "name": "One", "description": "Never invent facts.", "weight": 2},
+          {"id": "a", "name": "Two", "description": "Never invent facts.", "weight": -1},
+          {"id": "b", "name": "Three", "description": "Never invent facts.", "weight": 0},
+          {"id": "b", "name": "Four", "description": "Never invent facts.", "weight": 0}
+        ]
+      }
+    },
+    {
+      "id": "missing-ids-count-as-duplicates",
+      "rubric": {
+        "criteria": [
+          {"name": "One", "description": "Never invent facts.", "weight": 1},
+          {"name": "Two", "description": "Never invent facts.", "weight": 1}
+        ]
+      }
+    },
+    {
+      "id": "context-aware-negative-constraints",
+      "rubric": {
+        "criteria": [
+          {"id": "revenue", "name": "Revenue", "description": "Report revenue of $2.4 billion and an 8% increase.", "weight": 1},
+          {"id": "scoped", "name": "Office move", "description": "State where the headquarters office moved.", "weight": 1, "evidenceSourceIds": ["fin", "hr"]},
+          {"id": "expected", "name": "Margin", "description": "Report the margin.", "expectedOutcome": "Operating margin of 18.5%", "weight": 1},
+          {"id": "terms-only", "name": "Guidance", "description": "State whether full-year guidance was provided.", "weight": 1},
+          {"id": "vague-with-terms", "name": "Good summary", "description": "Give a clear and accurate account of headcount.", "weight": 1},
+          {"id": "nothing-concrete", "name": "Good response", "description": "Give a clear and accurate answer.", "weight": 1}
+        ]
+      }
     }
   ],
   "judgeScores": [
@@ -378,6 +460,105 @@
         {"judgeId": "j1", "itemId": "y", "score": 40, "position": "B", "runId": "r1"},
         {"judgeId": "j1", "itemId": "z", "score": 90, "position": "A", "runId": "r1"}
       ]
+    },
+    {
+      "id": "crossover-repeated-trials-significant",
+      "scores": [
+        {"judgeId": "j1", "itemId": "a", "score": 90, "position": "A", "trialId": "t1", "order": "AB"},
+        {"judgeId": "j1", "itemId": "a", "score": 80, "position": "B", "trialId": "t1", "order": "AB"},
+        {"judgeId": "j1", "itemId": "a", "score": 88, "position": "A", "trialId": "t2", "order": "BA"},
+        {"judgeId": "j1", "itemId": "a", "score": 79, "position": "B", "trialId": "t2", "order": "BA"},
+        {"judgeId": "j1", "itemId": "b", "score": 85, "position": "A", "trialId": "t1", "order": "BA"},
+        {"judgeId": "j1", "itemId": "b", "score": 72, "position": "B", "trialId": "t1", "order": "BA"},
+        {"judgeId": "j1", "itemId": "b", "score": 83, "position": "A", "trialId": "t2", "order": "AB"},
+        {"judgeId": "j1", "itemId": "b", "score": 75, "position": "B", "trialId": "t2", "order": "AB"},
+        {"judgeId": "j1", "itemId": "c", "score": 70, "position": "A", "trialId": "t1", "order": "AB"},
+        {"judgeId": "j1", "itemId": "c", "score": 61, "position": "B", "trialId": "t1", "order": "AB"},
+        {"judgeId": "j1", "itemId": "d", "score": 95, "position": "A", "trialId": "t1", "order": "BA"},
+        {"judgeId": "j1", "itemId": "d", "score": 84, "position": "B", "trialId": "t1", "order": "BA"},
+        {"judgeId": "j1", "itemId": "e", "score": 88, "position": "A", "trialId": "t1", "order": "AB"},
+        {"judgeId": "j1", "itemId": "e", "score": 75, "position": "B", "trialId": "t1", "order": "AB"},
+        {"judgeId": "j1", "itemId": "f", "score": 60, "position": "A", "trialId": "t1", "order": "BA"},
+        {"judgeId": "j1", "itemId": "f", "score": 52, "position": "B", "trialId": "t1", "order": "BA"}
+      ]
+    },
+    {
+      "id": "crossover-repeats-do-not-inflate-sample",
+      "scores": [
+        {"judgeId": "j1", "itemId": "a", "score": 90, "position": "A", "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "a", "score": 80, "position": "B", "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "a", "score": 91, "position": "A", "trialId": "t2"},
+        {"judgeId": "j1", "itemId": "a", "score": 79, "position": "B", "trialId": "t2"},
+        {"judgeId": "j1", "itemId": "a", "score": 92, "position": "A", "trialId": "t3"},
+        {"judgeId": "j1", "itemId": "a", "score": 78, "position": "B", "trialId": "t3"},
+        {"judgeId": "j1", "itemId": "b", "score": 70, "position": "A", "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "b", "score": 60, "position": "B", "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "b", "score": 71, "position": "A", "trialId": "t2"},
+        {"judgeId": "j1", "itemId": "b", "score": 59, "position": "B", "trialId": "t2"},
+        {"judgeId": "j1", "itemId": "c", "score": 50, "position": "A", "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "c", "score": 40, "position": "B", "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "c", "score": 51, "position": "A", "trialId": "t2"},
+        {"judgeId": "j1", "itemId": "c", "score": 41, "position": "B", "trialId": "t2"}
+      ]
+    },
+    {
+      "id": "crossover-shared-items-need-five-items",
+      "scores": [
+        {"judgeId": "j1", "itemId": "a", "score": 90, "position": "A"},
+        {"judgeId": "j1", "itemId": "a", "score": 70, "position": "B"},
+        {"judgeId": "j2", "itemId": "a", "score": 92, "position": "A"},
+        {"judgeId": "j2", "itemId": "a", "score": 69, "position": "B"},
+        {"judgeId": "j3", "itemId": "a", "score": 88, "position": "A"},
+        {"judgeId": "j3", "itemId": "a", "score": 71, "position": "B"},
+        {"judgeId": "j1", "itemId": "b", "score": 80, "position": "A"},
+        {"judgeId": "j1", "itemId": "b", "score": 60, "position": "B"},
+        {"judgeId": "j2", "itemId": "b", "score": 82, "position": "A"},
+        {"judgeId": "j2", "itemId": "b", "score": 59, "position": "B"},
+        {"judgeId": "j3", "itemId": "b", "score": 78, "position": "A"},
+        {"judgeId": "j3", "itemId": "b", "score": 61, "position": "B"}
+      ]
+    },
+    {
+      "id": "crossover-fixed-order-limitation",
+      "scores": [
+        {"judgeId": "j1", "itemId": "a", "score": 90, "position": "A", "order": "AB"},
+        {"judgeId": "j1", "itemId": "a", "score": 80, "position": "B", "order": "AB"},
+        {"judgeId": "j1", "itemId": "b", "score": 85, "position": "A", "order": "AB"},
+        {"judgeId": "j1", "itemId": "b", "score": 72, "position": "B", "order": "AB"}
+      ]
+    },
+    {
+      "id": "repeated-scores-averaged-before-agreement",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 80, "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "x", "score": 90, "trialId": "t2"},
+        {"judgeId": "j2", "itemId": "x", "score": 85},
+        {"judgeId": "j1", "itemId": "y", "score": 70, "trialId": "t1"},
+        {"judgeId": "j2", "itemId": "y", "score": 71}
+      ]
+    },
+    {
+      "id": "error-duplicate-trial",
+      "scores": [
+        {"judgeId": "j1", "itemId": "x", "score": 4, "position": "A", "trialId": "t1"},
+        {"judgeId": "j1", "itemId": "x", "score": 5, "position": "A", "trialId": "t1"}
+      ]
+    },
+    {
+      "id": "error-blank-trial-id",
+      "scores": [{"judgeId": "j1", "itemId": "x", "trialId": " ", "score": 4}]
+    },
+    {
+      "id": "error-null-trial-id",
+      "scores": [{"judgeId": "j1", "itemId": "x", "trialId": null, "score": 4}]
+    },
+    {
+      "id": "error-unknown-order",
+      "scores": [{"judgeId": "j1", "itemId": "x", "position": "A", "order": "BB", "score": 4}]
+    },
+    {
+      "id": "error-order-without-position",
+      "scores": [{"judgeId": "j1", "itemId": "x", "order": "AB", "score": 4}]
     },
     {
       "id": "error-duplicate-score",

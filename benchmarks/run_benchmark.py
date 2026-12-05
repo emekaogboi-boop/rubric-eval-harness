@@ -39,6 +39,13 @@ class TypeScriptUnavailable(RuntimeError):
     pass
 
 
+class ParityMismatch(RuntimeError):
+    """The two engines returned results that cannot be compared record by record."""
+
+
+SECTIONS = ("answers", "rubrics", "judgeScores")
+
+
 def load_cases(path: Path = CASES_PATH) -> list[dict[str, Any]]:
     return json.loads(path.read_text(encoding="utf-8"))["cases"]
 
@@ -63,16 +70,25 @@ def run_python(payload: dict[str, Any]) -> dict[str, Any]:
         try:
             trust = analyze_judge_trust(entry["scores"], entry.get("options"))
         except ValueError as error:
-            judge.append({"error": str(error)})
+            judge.append({"id": entry["id"], "error": str(error)})
             continue
         trust.pop("calculatedAt")
-        judge.append(trust)
+        judge.append({"id": entry["id"], **trust})
     result = {
         "answers": [
-            evaluate_answer(item["answer"], item["sources"], item.get("rubric"))
+            {
+                "id": item["id"],
+                **evaluate_answer(
+                    item["answer"],
+                    item["sources"],
+                    item.get("rubric"),
+                    item.get("evaluationMode"),
+                    item.get("modelJudge"),
+                ),
+            }
             for item in payload["answers"]
         ],
-        "rubrics": [lint_rubric(item["rubric"]) for item in payload["rubrics"]],
+        "rubrics": [{"id": item["id"], **lint_rubric(item["rubric"])} for item in payload["rubrics"]],
         "judgeScores": judge,
     }
     return json.loads(json.dumps(result))
@@ -84,12 +100,20 @@ def run_typescript(payload: dict[str, Any]) -> dict[str, Any]:
         raise TypeScriptUnavailable("Node.js was not found on PATH.")
     request = {
         "answers": [
-            {"answer": a["answer"], "sources": a["sources"], "rubric": a.get("rubric")}
+            {
+                "id": a["id"],
+                "answer": a["answer"],
+                "sources": a["sources"],
+                "rubric": a.get("rubric"),
+                "evaluationMode": a.get("evaluationMode"),
+                "modelJudge": a.get("modelJudge"),
+            }
             for a in payload["answers"]
         ],
-        "rubrics": [item["rubric"] for item in payload["rubrics"]],
+        "rubrics": [{"id": item["id"], "rubric": item["rubric"]} for item in payload["rubrics"]],
         "judgeScores": [
-            {"scores": item["scores"], "options": item.get("options")} for item in payload["judgeScores"]
+            {"id": item["id"], "scores": item["scores"], "options": item.get("options")}
+            for item in payload["judgeScores"]
         ],
     }
     completed = subprocess.run(
@@ -105,13 +129,69 @@ def run_typescript(payload: dict[str, Any]) -> dict[str, Any]:
         raise TypeScriptUnavailable(
             "Node could not run lib/engine.ts (Node 22.18+ is required):\n" + completed.stderr.strip()
         )
-    return json.loads(completed.stdout)
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise ParityMismatch(f"The TypeScript runner did not return valid JSON: {error}") from error
+
+
+def _id_list(ids: list[Any], limit: int = 5) -> str:
+    shown = ", ".join(repr(item) for item in ids[:limit])
+    return shown + (f" and {len(ids) - limit} more" if len(ids) > limit else "")
+
+
+def validate_parity_shape(
+    payload: dict[str, Any], python_result: dict[str, Any], ts_result: dict[str, Any]
+) -> None:
+    """Fail fast unless both engines returned the same records, in order, with the same keys.
+
+    Zipping misaligned lists would silently compare unrelated records, or drop the extras.
+    """
+    for section in SECTIONS:
+        expected = [item["id"] for item in payload[section]]
+        duplicates = sorted({item for item in expected if expected.count(item) > 1}, key=str)
+        if duplicates:
+            raise ParityMismatch(f"{section}: duplicate input IDs {_id_list(duplicates)}.")
+
+    results = {"python": python_result, "typescript": ts_result}
+    for name, result in results.items():
+        if not isinstance(result, dict) or set(result) != set(SECTIONS):
+            found = sorted(result) if isinstance(result, dict) else type(result).__name__
+            raise ParityMismatch(f"{name}: expected sections {list(SECTIONS)}, found {found}.")
+
+    for section in SECTIONS:
+        expected = [item["id"] for item in payload[section]]
+        for name, result in results.items():
+            records = result[section]
+            if not isinstance(records, list):
+                raise ParityMismatch(f"{name} {section}: expected a list of records.")
+            if len(records) != len(expected):
+                got = [record.get("id") if isinstance(record, dict) else None for record in records]
+                missing = [item for item in expected if item not in got]
+                extra = [item for item in got if item not in expected]
+                raise ParityMismatch(
+                    f"{name} {section}: expected {len(expected)} records, got {len(records)} "
+                    f"(missing: {_id_list(missing) or 'none'}; unexpected: {_id_list(extra) or 'none'})."
+                )
+            for index, (want, record) in enumerate(zip(expected, records)):
+                got_id = record.get("id") if isinstance(record, dict) else None
+                if got_id != want:
+                    raise ParityMismatch(
+                        f"{name} {section}: record {index} has ID {got_id!r}, expected {want!r}."
+                    )
+        for index, (py, ts) in enumerate(zip(python_result[section], ts_result[section])):
+            if set(py) != set(ts):
+                raise ParityMismatch(
+                    f"{section} {py['id']!r}: key sets differ "
+                    f"(python only: {sorted(set(py) - set(ts))}; typescript only: {sorted(set(ts) - set(py))})."
+                )
 
 
 def compare_engines(
     payload: dict[str, Any], python_result: dict[str, Any], ts_result: dict[str, Any]
 ) -> dict[str, Any]:
     """Return counts and per-item differences between the two engines."""
+    validate_parity_shape(payload, python_result, ts_result)
     differences: list[str] = []
     verdict_matches = score_matches = exact_matches = 0
     for item, py, ts in zip(payload["answers"], python_result["answers"], ts_result["answers"]):
@@ -269,6 +349,7 @@ def format_report(
     note: str,
     criterion_stats: dict[str, dict[str, Any]] | None = None,
     judge_lines: list[str] | None = None,
+    parity_error: str | None = None,
 ) -> str:
     lines = [
         f"Cases: {len(cases)}   Labeled claims: {metrics['claims']}",
@@ -295,7 +376,9 @@ def format_report(
     lines += ["", f"Misclassified claims ({len(metrics['misses'])}):"]
     lines += [f"  {case_id}: expected {exp}, got {got}" for case_id, exp, got in metrics["misses"]]
     lines.append("")
-    if parity is None:
+    if parity_error is not None:
+        lines.append(f"TypeScript/Python parity: FAILED before comparison, {parity_error}")
+    elif parity is None:
         lines.append(f"TypeScript/Python parity: not run ({note})")
     else:
         lines += [
@@ -323,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parity = None
     note = "skipped with --skip-parity"
+    parity_error = None
     code = EXIT_OK
     if not args.skip_parity:
         try:
@@ -330,6 +414,9 @@ def main(argv: list[str] | None = None) -> int:
         except TypeScriptUnavailable as error:
             note = str(error)
             code = EXIT_TYPESCRIPT_UNAVAILABLE
+        except ParityMismatch as error:
+            parity_error = str(error)
+            code = EXIT_PARITY_FAILED
         else:
             if parity["differences"]:
                 code = EXIT_PARITY_FAILED
@@ -341,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
             note,
             compute_criterion_stats(payload, python_result),
             format_judge_summary(payload, python_result["judgeScores"]),
+            parity_error,
         )
     )
     return code

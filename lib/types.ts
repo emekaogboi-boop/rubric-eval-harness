@@ -29,7 +29,8 @@ export type RubricDoctorWarningCode =
   | "missing_evidence"
   | "unmeasurable_criterion"
   | "missing_negative_constraint"
-  | "weight_mismatch";
+  | "weight_mismatch"
+  | "duplicate_criterion_id";
 
 export interface RubricDoctorWarning {
   id: string;
@@ -143,29 +144,41 @@ export interface MetricAvailability {
   reason: string | null;
 }
 
-export interface PositionTrial {
+export interface PositionUnit {
   itemId: string;
   judgeId: string;
-  runId: string;
+  /** Mean of this judge's position A scores for the item (one or more repeated trials). */
   scoreA: number;
+  /** Mean of this judge's position B scores for the item. */
   scoreB: number;
-  /** scoreA - scoreB for the same item, judge, and run. */
+  /** Number of position A scores averaged into scoreA. */
+  countA: number;
+  /** Number of position B scores averaged into scoreB. */
+  countB: number;
+  /** scoreA - scoreB after averaging, rounded to 4 decimals. */
   delta: number;
 }
 
 export interface PositionBiasTrials {
-  /** Number of complete item/judge/run pairs scored in both position A and position B. */
+  /** Number of independent (item, judge) units scored in both position A and position B. */
   sampleSize: number;
-  /** Position-tagged scores with no counterpart in the other position. They are excluded. */
+  /** Distinct items among those units. */
+  itemCount: number;
+  /** Position-tagged scores averaged into the units, counting every repeated trial. */
+  observationCount: number;
+  /** Position-tagged scores in (item, judge) groups missing the other position. They are excluded. */
   unpairedCount: number;
-  trials: PositionTrial[];
-  /** Mean of the paired deltas (A minus B). Null without any complete pair. */
+  /** Crossover order recorded on the scores used in the units. */
+  orderCounts: { AB: number; BA: number; unspecified: number };
+  /** One entry per (item, judge). Repeated trials are averaged before the paired difference. */
+  units: PositionUnit[];
+  /** Mean of the unit deltas (A minus B). Null without any complete unit. */
   meanDelta: number | null;
-  /** Sample standard deviation of the paired deltas. Null with fewer than 2 pairs. */
+  /** Sample standard deviation of the unit deltas. Null with fewer than 2 units. */
   standardDeviation: number | null;
-  /** 95% t-interval for the mean delta. Null with fewer than 5 pairs. */
+  /** 95% t-interval for the mean delta. Null unless there are 5 independent units from 5 distinct items. */
   confidenceInterval: { level: number; lower: number; upper: number } | null;
-  /** True when the interval excludes 0. Null (never true) when fewer than 5 pairs exist. */
+  /** True when the interval excludes 0. Null (never true) while the interval is unavailable. */
   significant: boolean | null;
 }
 
@@ -208,6 +221,36 @@ export type CriterionStatus =
   | "missing_evidence"
   | "contradicted";
 
+/**
+ * Scoring is always deterministic and offline. "model_judge" only attaches metadata
+ * produced by an outside judge; it is reported next to the scores, never blended into them.
+ */
+export type EvaluationMode = "deterministic" | "model_judge";
+
+/** Where a score came from. Engine scores are always "deterministic_evidence". */
+export type ScoreProvenance = "deterministic_evidence" | "model_judge";
+
+export interface ModelJudgeMetadata {
+  provider: string;
+  model: string;
+  promptVersion?: string;
+  /** The judge's own 0 to 100 score. Advisory only. */
+  score?: number;
+  rationale?: string;
+}
+
+export interface ModelJudgeRecord extends ModelJudgeMetadata {
+  provenance: "model_judge";
+  /** Always false: judge metadata never changes a deterministic score. */
+  affectsScore: false;
+}
+
+export interface ScoreProvenanceMap {
+  claimVerificationScore: ScoreProvenance;
+  rubricScore: ScoreProvenance;
+  overallQualityScore: ScoreProvenance;
+}
+
 export interface CriterionEvaluation {
   criterionId: string;
   /** Weight used for scoring. 0 when the declared weight is not a finite positive number. */
@@ -225,6 +268,8 @@ export interface CriterionEvaluation {
   supportingEvidence: EvidenceTrace[];
   missingEvidence: string[];
   relevantClaimIds: string[];
+  /** Always "deterministic_evidence": criterion scores come from the offline evidence engine. */
+  provenance: ScoreProvenance;
 }
 
 export interface ModelEvaluation {
@@ -237,6 +282,9 @@ export interface ModelEvaluation {
   overallQualityScore: number;
   criteria: CriterionEvaluation[];
   claims: ClaimAssessment[];
+  evaluationMode?: EvaluationMode;
+  scoreProvenance?: ScoreProvenanceMap;
+  modelJudge?: ModelJudgeRecord;
 }
 
 export interface EvaluationRun {
