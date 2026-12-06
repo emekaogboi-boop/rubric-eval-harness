@@ -1,5 +1,8 @@
 import { mkdir } from "node:fs/promises";
-import { chromium } from "playwright";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
 
 const baseUrl = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const outDir = "docs/screenshots";
