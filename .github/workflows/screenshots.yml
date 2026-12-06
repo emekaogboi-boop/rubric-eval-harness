@@ -21,15 +21,17 @@ jobs:
 
       - name: Install Playwright Chromium
         run: |
-          npm install           --no-save playwright@1.51.1          ./node_modules/.bin/playwright install --with-deps chromium
+          mkdir -p /tmp/pw
+          npm install --prefix /tmp/pw --no-save playwright@1.51.1 wait-on@8.0.3
+          /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Capture screenshots
         run: |
           npm run start -- --hostname 127.0.0.1 --port 3000 &
           SERVER_PID=$!
           trap "kill $SERVER_PID 2>/dev/null || true" EXIT
-          npx --yes wait-on@8.0.3 http://127.0.0.1:3000 --timeout 30000
-          node scripts/screenshots.mjs
+          /tmp/pw/node_modules/.bin/wait-on http://127.0.0.1:3000 --timeout 30000
+          NODE_PATH=/tmp/pw/node_modules node scripts/screenshots.mjs
 
       - uses: actions/upload-artifact@v4
         with:
