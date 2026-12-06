@@ -4,6 +4,12 @@ RubricCheck scores LLM answers against a rubric and a set of source passages. It
 
 The claim checks are a lexical heuristic, not an LLM or semantic entailment. They are fast and repeatable, and they are wrong some of the time (see [Limitations](#limitations)).
 
+## Screenshots
+
+![RubricCheck dashboard overview](docs/screenshots/dashboard-overview.png)
+
+![RubricCheck full workflow](docs/screenshots/full-workflow.png)
+
 ## Quick start
 
 Requirements: Python 3 (the engine uses only the standard library) and Node.js 22.18+ (needed for the benchmark parity check; Next.js itself needs less).
@@ -130,9 +136,14 @@ The benchmark exits `1` on any parity difference or misaligned output (wrong rec
 - Provider responses are validated strictly. The route accepts only the documented success shape of each provider, as JSON under 2 MB, with a non-empty text answer. Anything else becomes a generic 502.
 - **Ollama is locked to one URL.** The server talks only to `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434`). A request may include `ollamaBaseUrl`, but it must resolve to exactly that origin, or the request gets a 400 and nothing is fetched. Other ports, other hosts, credentials, paths, queries, and non-http(s) schemes are all rejected. A bad `OLLAMA_BASE_URL` makes Ollama requests fail with a 500. `OLLAMA_ALLOWED_HOSTS` is no longer read.
 - **Bearer token, required in production.** Set `RUBRICCHECK_API_TOKEN` and every request needs `Authorization: Bearer <token>` (the web app has an optional token field in step 3). Use a long random value; the token is checked in constant time. When `NODE_ENV=production` and no token is set, the endpoint refuses every request with a 503 until you set one, or set `RUBRICCHECK_ALLOW_UNAUTHENTICATED=1` to run open on purpose (only the exact value `1` counts). That opt-out never loosens a configured token. Outside production the token stays optional.
-- **Rate limit.** Each client gets 30 requests per 60 seconds by default (`RUBRICCHECK_RATE_LIMIT`, `RUBRICCHECK_RATE_WINDOW_SECONDS`; set the limit to `0` to turn it off). Over the limit returns 429 with `Retry-After`. Rejected auth attempts count too, because the limiter runs first. By default counts live in one process's memory, so each server instance counts separately and a restart resets them. For a shared limit across instances, set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (the Vercel KV names `KV_REST_API_URL` and `KV_REST_API_TOKEN` work too). The URL must be a plain `https://` origin or it is ignored. If the store is unreachable or answers oddly, that request is counted in memory instead, so limiting never switches off. `RateLimitStore` in `lib/live-evaluation.ts` is the interface for plugging in another backend. The client address is read from `X-Forwarded-For` or `X-Real-IP` only when `RUBRICCHECK_TRUST_PROXY=1`, and only the last forwarded address is used; without it every caller shares one bucket.
+- **Rate limit.** Each client gets 30 requests per 60 seconds by default (`RUBRICCHECK_RATE_LIMIT`, `RUBRICCHECK_RATE_WINDOW_SECONDS`; set the limit to `0` to turn it off). Over the limit returns 429 with `Retry-After`. Rejected auth attempts count too, because the limiter runs first. By default counts live in one process's memory, so each server instance counts separately and a restart resets them. For a shared limit across instances, set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (the Vercel KV names `KV_REST_API_URL` and `KV_REST_API_TOKEN` work too). The URL must be a plain `https://` origin or it is ignored. If the store is unreachable or answers oddly, that request is counted in memory instead, so limiting never switches off. `RateLimitStore` in `lib/live-evaluation.ts` is the interface for plugging in another backend. The client address is read from `X-Forwarded-For` or `X-Real-IP` only when `RUBRICCHECK_TRUST_PROXY` is `1` or `true`, and only the last forwarded address is used; without it every caller shares one bucket.
 - The CLI escapes all dynamic text in the HTML report.
 - Outside production, with no token, the endpoint is open to anyone who can reach it. Keep it on localhost, and put a gateway in front of a public deployment if you need strict quotas.
+
+### Deploying behind a reverse proxy (Vercel)
+
+- Set `RUBRICCHECK_TRUST_PROXY=true` when the app runs behind a reverse proxy like Vercel. Each visitor then gets their own rate-limit bucket, keyed on the client address the proxy forwards. Without it, every caller falls into the single `"shared"` bucket, so one noisy client can use up the limit for everyone.
+- In production, `/api/evaluate-live` needs either `RUBRICCHECK_API_TOKEN` or `RUBRICCHECK_ALLOW_UNAUTHENTICATED=1`. With neither set, the endpoint answers every request with a 503.
 
 See [SECURITY.md](SECURITY.md) for reporting and scope.
 
