@@ -18,6 +18,7 @@ try {
   await page.getByRole("button", { name: "Run Evaluation" }).click();
   await page.waitForTimeout(500);
 
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: `${outDir}/dashboard-overview.png` });
 
   // Full-page view showing scorecard, claim trace, and judge-trust panel

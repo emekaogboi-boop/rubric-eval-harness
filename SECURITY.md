@@ -58,7 +58,7 @@ project with no formal response-time commitment.
   shared Upstash Redis counter, keyed by a hash of the client address. The URL must be a
   plain `https://` origin, and a store that is unreachable or replies with an unexpected
   shape falls back to the in-memory counter for that request. Clients are told apart by
-  address only when `RUBRICCHECK_TRUST_PROXY=1`, using the last `X-Forwarded-For` entry,
+  address only when `RUBRICCHECK_TRUST_PROXY` is `1` or `true`, using the last `X-Forwarded-For` entry,
   which your proxy must set itself. Otherwise all callers share one bucket.
 - **HTML reports.** All dynamic text in the CLI report and the web report is escaped.
 - **Evaluator modes.** The engine never calls a model, in any mode. `model_judge` mode only
