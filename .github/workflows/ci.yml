@@ -40,3 +40,12 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run build
+      - name: Check the sample evaluation in Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
+          npm run start -- --hostname 127.0.0.1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:3000/ > /dev/null
+          cp tests/sample-browser.mjs "$RUNNER_TEMP/browser/"
+          node "$RUNNER_TEMP/browser/sample-browser.mjs"

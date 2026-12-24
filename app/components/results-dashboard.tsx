@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ClipboardList,
   Gauge,
+  Play,
 } from "lucide-react";
 import { CLAIM_SCORE_WEIGHT, RUBRIC_SCORE_WEIGHT } from "@/lib/engine";
 import type { ReportOutput } from "@/lib/report";
@@ -17,6 +18,7 @@ import type {
   QuantityOutcome,
 } from "@/lib/types";
 import {
+  Button,
   Card,
   Disclosure,
   EmptyState,
@@ -176,6 +178,7 @@ function Kpi({ label, value, unit, pill, caption }: { label: string; value: stri
 
 interface DashboardProps {
   state: "idle" | "loading" | "done";
+  onRunSample?: () => void;
   result: RunResult | null;
   stale: boolean;
   activeIndex: number;
@@ -184,7 +187,7 @@ interface DashboardProps {
   judgeTrust?: JudgeTrust | null;
 }
 
-export function ResultsDashboard({ state, result, stale, activeIndex, onActiveChange, history, judgeTrust }: DashboardProps) {
+export function ResultsDashboard({ onRunSample, state, result, stale, activeIndex, onActiveChange, history, judgeTrust }: DashboardProps) {
   if (state === "loading") {
     return (
       <Card title="Results" description="Scoring your outputs…">
@@ -193,6 +196,19 @@ export function ResultsDashboard({ state, result, stale, activeIndex, onActiveCh
     );
   }
   if (state === "idle" || !result) {
+    if (onRunSample) {
+      return (
+        <section className="sample-preview" aria-labelledby="sample-heading">
+          <span className="sample-preview__label">Interactive example</span>
+          <h2 id="sample-heading">Which answer can you trust?</h2>
+          <p>Compare two sample answers against the same rubric. Open a claim to see the passage behind its verdict.</p>
+          <Button variant="primary" icon={<Play size={16} aria-hidden="true" />} onClick={onRunSample}>
+            Run sample evaluation
+          </Button>
+          <small>Runs in your browser · No API key required</small>
+        </section>
+      );
+    }
     return (
       <Card title="Results">
         <EmptyState icon={<Gauge size={22} />} title="No results yet">

@@ -140,6 +140,13 @@ export default function Home() {
   const suite = evaluationSuites.find((item) => item.id === presetId);
   const currentProvider = providers.find((item) => item.id === provider) ?? providers[0];
   const signature = JSON.stringify([prompt, sourceText, answers, rubric, names]);
+  const sampleReady = mode === "paste" && suite && signature === JSON.stringify([
+    suite.prompt,
+    suite.sources.map((source) => source.content).join("\n\n"),
+    suite.modelOutputs.slice(0, 2).map((output) => output.answer),
+    suite.rubric,
+    suite.modelOutputs.slice(0, 2).map((output) => output.modelName),
+  ]);
   const stale = status === "done" && result !== null && result.signature !== signature;
   const secrets = [apiKey, accessToken];
 
@@ -685,6 +692,7 @@ export default function Home() {
         </div>
 
         <ResultsDashboard
+          onRunSample={sampleReady ? runEvaluation : undefined}
           state={status}
           result={result}
           stale={stale}
