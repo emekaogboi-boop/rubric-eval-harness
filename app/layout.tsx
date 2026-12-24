@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RubricCheck — Evaluation Workspace",
+  title: "RubricCheck — AI Answer Evaluation",
   description: "Evaluate model answers, lint rubrics, and compare claims against supplied sources with a lexical/numeric heuristic.",
 };
 
