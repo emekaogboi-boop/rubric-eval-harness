@@ -37,6 +37,8 @@ export interface RunResult {
   outputs: ReportOutput[];
   /** Fingerprint of the inputs this run used, so edits made afterwards can be flagged. */
   signature: string;
+  prompt: string;
+  evidence: string;
 }
 
 export interface RunRecord {
@@ -262,7 +264,7 @@ export function ResultsDashboard({ state, result, stale, activeIndex, onActiveCh
               caption="How well the answer meets each of your criteria, weighted by importance."
             />
             <Kpi
-              label="Claim verification"
+              label="Weighted claim score"
               value={String(evaluation.claimVerificationScore)}
               unit="/ 100"
               pill={
@@ -270,7 +272,9 @@ export function ResultsDashboard({ state, result, stale, activeIndex, onActiveCh
                   {scoreLabel[scoreTone(evaluation.claimVerificationScore, bar)]}
                 </StatusPill>
               }
-              caption="How many statements in the answer your source passages actually back up."
+              caption={evaluation.claims.length
+                ? `Fully supported: ${counts.supported}/${evaluation.claims.length} (${Math.round(100 * counts.supported / evaluation.claims.length)}%). Unverifiable claims earn half credit and unsupported claims earn a quarter.`
+                : "No claims to assess."}
             />
             <Kpi
               label="Judge reliability"

@@ -139,7 +139,7 @@ export default function Home() {
   const lint = useMemo(() => lintRubric(rubric), [rubric]);
   const suite = evaluationSuites.find((item) => item.id === presetId);
   const currentProvider = providers.find((item) => item.id === provider) ?? providers[0];
-  const signature = JSON.stringify([prompt, sourceText, answers, rubric]);
+  const signature = JSON.stringify([prompt, sourceText, answers, rubric, names]);
   const stale = status === "done" && result !== null && result.signature !== signature;
   const secrets = [apiKey, accessToken];
 
@@ -324,7 +324,9 @@ export default function Home() {
         ranAt: new Date().toISOString(),
         rubric,
         outputs,
-        signature: JSON.stringify([prompt, sourceText, nextAnswers, rubric]),
+        signature: JSON.stringify([prompt, sourceText, nextAnswers, rubric, nextNames]),
+        prompt,
+        evidence: sourceText,
       };
       setResult(run);
       setActiveIndex(0);
@@ -343,14 +345,16 @@ export default function Home() {
     }
   }
 
+  const canExport = result !== null && status === "done" && !stale;
+
   function exportReport(kind: "json" | "html") {
     setExportOpen(false);
-    if (!result) return;
+    if (!result || !canExport) return;
     const input: ReportInput = {
       suiteTitle: result.suiteTitle,
-      prompt,
+      prompt: result.prompt,
       rubric: result.rubric,
-      evidence: sourceText,
+      evidence: result.evidence,
       outputs: result.outputs,
       generatedAt: result.ranAt,
     };
@@ -435,14 +439,14 @@ export default function Home() {
                     >
                       <Button
                         icon={<Download size={16} aria-hidden="true" />}
-                        disabled={!result}
+                        disabled={!canExport}
                         aria-haspopup="menu"
                         aria-expanded={exportOpen}
                         onClick={() => setExportOpen((open) => !open)}
                       >
                         Export Report
                       </Button>
-                      {exportOpen && (
+                      {exportOpen && canExport && (
                         <div className="menu" role="menu" aria-label="Export format">
                           <button type="button" role="menuitem" className="menu__item" onClick={() => exportReport("html")}>
                             <FileText size={16} aria-hidden="true" /> HTML report

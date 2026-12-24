@@ -23,7 +23,7 @@ jobs:
       - name: Unit tests
         run: python -m unittest -v
       - name: Benchmark and TypeScript parity
-        run: python benchmarks/run_benchmark.py
+        run: python benchmarks/run_benchmark.py --enforce-baseline
       - name: CLI smoke test
         run: python cli/evaluate.py --suite sample.json --min-score 85 --json-report "$RUNNER_TEMP/report.json" --html-report "$RUNNER_TEMP/report.html" > /dev/null
 
