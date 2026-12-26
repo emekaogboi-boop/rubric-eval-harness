@@ -103,6 +103,26 @@ async function checkSample() {
     const batch=JSON.parse(await readFile(await (await batchDownload).path(),"utf8"));
     assert.equal(batch.summary.paired,1);
     assert.equal(batch.summary.invalid,1);
+    await page.getByText("Saved workspaces · Local profiles").click();
+    const login=async()=>{
+      await page.getByLabel("Profile name").fill("test");
+      await page.getByLabel(/Local password/).fill("temporary-test-profile");
+    };
+    await login();
+    await page.getByRole("button",{name:"Create profile"}).click();
+    await page.getByLabel("Workspace title").fill("Sample snapshot");
+    await page.getByRole("button",{name:"Save workspace"}).click();
+    await page.getByText("Workspace saved.").waitFor();
+    await page.getByRole("button",{name:"Lock and clear"}).click();
+    await page.reload({waitUntil:"networkidle"});
+    await page.getByText("Saved workspaces · Local profiles").click();
+    await login();
+    await page.getByRole("button",{name:"Unlock profile"}).click();
+    await page.getByRole("button",{name:"Open saved workspace"}).click();
+    await page.getByText("Workspace opened.").waitFor();
+    await page.getByRole("link",{name:"Batch",exact:true}).click();
+    await page.getByText(/mixed.jsonl · 2 valid/).waitFor();
+    assert.equal(await page.locator("select").first().locator("option").count(),6);
     assert.equal(batch.summary.meanChange,batch.rows[0].candidate.overallQualityScore-batch.rows[0].baseline.overallQualityScore);
     assert.equal(liveCalls,0);
   } finally {

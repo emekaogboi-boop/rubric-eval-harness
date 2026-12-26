@@ -1,6 +1,7 @@
 "use client";
 
-import { BatchPanel } from "../components/batch-panel";
+import { Vault } from "../components/vault";
+import { BatchPanel, type Batch } from "../components/batch-panel";
 import { StudioNav, RunChart } from "../components/studio-nav";
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
@@ -20,7 +21,7 @@ import {
 } from "lucide-react";
 import { evaluateAnswer, lintRubric } from "@/lib/engine";
 import { evaluationSuites } from "@/lib/presets";
-import { redactSecrets } from "@/lib/redact";
+import { redactDeep, redactSecrets } from "@/lib/redact";
 import { buildHtmlReport, buildJsonReport, type ReportInput } from "@/lib/report";
 import type { EvaluationRubric, JudgeTrust, RubricCriterion, RubricScale, SourceDocument } from "@/lib/types";
 import { JudgeTrustPanel } from "../components/judge-trust-panel";
@@ -109,6 +110,8 @@ export default function Home() {
 
   const [status, setStatus] = useState<RunStatus>("idle");
   const [reviews, setReviews] = useState<Decision[]>([]);
+  const [batch,setBatch]=useState<Batch>();
+  const [revision,bump]=useState(0);
   const [result, setResult] = useState<RunResult | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [runError, setRunError] = useState("");
@@ -420,6 +423,18 @@ export default function Home() {
       <StudioNav ready={!!result} />
       <main className="shell">
         <RunChart history={history} />
+        <Vault disabled={status==="loading"} capture={()=>{
+          const snapshot={presetId,prompt,sourceText,answers,names,rubric,result,reviews,batch};
+          const safe=redactDeep(snapshot,secrets);
+          if(JSON.stringify(safe)!==JSON.stringify(snapshot))throw Error("Remove possible secrets before saving.");
+          return snapshot;
+        }} restore={(saved,onlyRubric)=>{
+          if(onlyRubric){setRubric(saved.rubric);return;}
+          clearRun();setPresetId(saved.presetId);setPrompt(saved.prompt);setSourceText(saved.sourceText);
+          setAnswers(saved.answers);setNames(saved.names);setRubric(saved.rubric);setResult(saved.result);
+          setReviews(saved.reviews);setBatch(saved.batch);setMode("paste");setTab("rubric");setApiKey("");setAccessToken("");
+          setStatus(saved.result?"done":"idle");bump(x=>x+1);
+        }} clear={()=>{resetWorkspace();setBatch(undefined);setApiKey("");setAccessToken("");bump(x=>x+1);}}/>
         <div className="stack" id="inputs">
           <Card
             flush
@@ -701,7 +716,7 @@ export default function Home() {
         </div>
 
         <div id="scores">
-        <ResultsDashboard reviews={reviews} saveDecision={item=>setReviews(old=>[...old,item])} secrets={secrets}
+        <ResultsDashboard key={revision} reviews={reviews} saveDecision={item=>setReviews(old=>[...old,item])} secrets={secrets}
           onRunSample={sampleReady ? runEvaluation : undefined}
           state={status}
           result={result}
@@ -713,7 +728,7 @@ export default function Home() {
         />
 
         </div>
-        <BatchPanel rubric={rubric} secrets={secrets}/>
+        <BatchPanel key={revision} batch={batch} set={setBatch} rubric={rubric} secrets={secrets}/>
         <div className="shell__wide" id="judges">
           <JudgeTrustPanel onAnalyzed={setJudgeTrust} />
         </div>

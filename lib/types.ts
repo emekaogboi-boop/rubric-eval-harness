@@ -124,7 +124,7 @@ export interface EvaluationSuite {
   id: string;
   title: string;
   description: string;
-  category: "finance" | "safety" | "code";
+  category: "finance" | "safety" | "code" | "support" | "research" | "operations";
   prompt: string;
   rubric: EvaluationRubric;
   sources: SourceDocument[];

@@ -9,7 +9,7 @@ import { Button } from "./ui";
 
 type Score = ReturnType<typeof evaluateAnswer>;
 type Result = Row & {baseline?:Score; candidate?:Score; failure?:string};
-type Batch = {name:string;rows:Result[];rubric?:EvaluationRubric;started?:string};
+export type Batch = {name:string;rows:Result[];rubric?:EvaluationRubric;started?:string};
 
 function save(name:string,value:unknown){
   const link=document.createElement("a");
@@ -21,8 +21,8 @@ function save(name:string,value:unknown){
 
 const example=[{id:"1",prompt:"How much did revenue grow?",evidence:"Revenue grew by 12%.",answer:"Revenue grew by 21%.",candidate:"Revenue grew by 12%."}];
 
-export function BatchPanel({rubric,secrets}:{rubric:EvaluationRubric;secrets:string[]}){
-  const [batch,set]=useState<Batch>();
+export function BatchPanel({rubric,secrets,batch,set}:{rubric:EvaluationRubric;secrets:string[];batch?:Batch;set:(value:Batch|undefined)=>void}){
+
   const [error,warn]=useState("");
   const [busy,lock]=useState(false);
   const [progress,tick]=useState(0);
