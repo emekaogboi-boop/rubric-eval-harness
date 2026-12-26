@@ -393,10 +393,23 @@ def format_report(
     return "\n".join(lines)
 
 
+def quality_failures(metrics: dict[str, Any]) -> list[str]:
+    checks = [
+        ("accuracy", metrics["accuracy"], 0.90),
+        ("macro F1", metrics["macro_f1"], 0.85),
+        ("unsupported recall", metrics["per_class"]["unsupported"]["recall"], 0.50),
+    ]
+    return [
+        f"{name}: {value:.4f} below {minimum:.2f}"
+        for name, value, minimum in checks if not value >= minimum
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cases", type=Path, default=CASES_PATH)
     parser.add_argument("--skip-parity", action="store_true", help="Do not run lib/engine.ts through Node.")
+    parser.add_argument("--enforce-baseline", action="store_true", help="Fail on benchmark quality regressions.")
     args = parser.parse_args(argv)
 
     cases = load_cases(args.cases)
@@ -431,6 +444,12 @@ def main(argv: list[str] | None = None) -> int:
             parity_error,
         )
     )
+    if args.enforce_baseline:
+        failures = quality_failures(metrics)
+        for failure in failures:
+            print(f"Quality regression: {failure}", file=sys.stderr)
+        if failures and code == EXIT_OK:
+            return 3
     return code
 
 

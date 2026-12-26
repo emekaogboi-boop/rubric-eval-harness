@@ -12,11 +12,12 @@ npm install
 
 ## Checks to run before you push
 
-These are the same five checks CI runs:
+Run the core checks before pushing. CI also tests the composite action and the studio in Chrome.
 
 ```bash
 python -m unittest
-python benchmarks/run_benchmark.py
+python benchmarks/run_benchmark.py --enforce-baseline
+python benchmarks/run_benchmark.py --cases benchmarks/challenge.json
 npm test
 npm run lint
 npm run build

@@ -16,10 +16,11 @@ try {
   const page = await context.newPage();
   await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
 
-  // Load sample suite and run deterministic evaluation
-  await page.getByRole("button", { name: "Load Sample" }).click();
-  await page.getByRole("button", { name: "Run Evaluation" }).click();
-  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${outDir}/home.png` });
+  await page.goto(`${baseUrl}/studio`, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Run sample evaluation" }).click();
+  await page.getByText("Overall quality", { exact: true }).first().waitFor();
+  await page.evaluate(() => document.fonts.ready);
 
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: `${outDir}/dashboard-overview.png` });

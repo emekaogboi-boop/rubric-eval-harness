@@ -1,0 +1,45 @@
+name: RubricCheck
+description: Score a RubricCheck suite offline with Python 3.12 and enforce a minimum score.
+inputs:
+  suite:
+    description: Path to a suite JSON file in the checked-out workspace
+    required: true
+  min-score:
+    description: Minimum passing score from 0 to 100
+    default: '85'
+outputs:
+  score:
+    description: Overall numeric score
+    value: ${{ steps.evaluate.outputs.score }}
+  passed:
+    description: Whether the threshold was met
+    value: ${{ steps.evaluate.outputs.passed }}
+  reports:
+    description: Temporary directory containing report.json and report.html
+    value: ${{ steps.evaluate.outputs.reports }}
+runs:
+  using: composite
+  steps:
+    - id: evaluate
+      shell: bash
+      env:
+        SUITE_PATH: ${{ inputs.suite }}
+        MIN_SCORE: ${{ inputs.min-score }}
+      run: |
+        set -eu
+        out=$(mktemp -d "$RUNNER_TEMP/rubriccheck.XXXXXX")
+        status=0
+        python -I "$GITHUB_ACTION_PATH/cli/evaluate.py" --suite="$SUITE_PATH" --min-score="$MIN_SCORE" --json-report "$out/report.json" --html-report "$out/report.html" > /dev/null || status=$?
+        if [ "$status" -gt 1 ]; then exit "$status"; fi
+        python -I - "$out" <<'PY'
+        import json, os, pathlib, sys
+        folder = pathlib.Path(sys.argv[1])
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        score, limit = float(report["score"]), float(report["minScore"])
+        passed = str(report["passed"]).lower()
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print(f"score={score:g}\npassed={passed}\nreports={folder}", file=out)
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print(f"### RubricCheck · {'Passed' if report['passed'] else 'Below threshold'}\n\nScore **{score:g}/100** · Minimum {limit:g}", file=summary)
+        PY
+        exit "$status"

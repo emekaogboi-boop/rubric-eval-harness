@@ -85,3 +85,7 @@ project with no formal response-time commitment.
   `X-Forwarded-For`, clients can choose their own bucket.
 - The size limit and timeout bound a single request, not total load.
 - Dependencies are not scanned automatically. Run `npm audit` yourself.
+
+## Local workspace storage
+
+A profile name and recent score summaries are visible to other users of the same browser origin. Saved copies use browser Web Crypto with PBKDF2 and AES-GCM. The unlocked page has access to decrypted data. Use separate browser profiles on shared devices. Downloaded reports are plain files and can contain sensitive source passages. Removing browser storage also removes saved copies.

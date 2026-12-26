@@ -497,3 +497,26 @@ export const evaluationSuites: EvaluationSuite[] = [
     },
   },
 ];
+
+function example(category:EvaluationSuite["category"],title:string,prompt:string,facts:string[],errors:string[]):EvaluationSuite{
+  return {id:category,title,category,prompt,description:prompt,
+    rubric:{id:category,name:title,scale:"1-5",passingThreshold:4,
+      criteria:facts.map((fact,i)=>({id:category+i,name:"Fact "+(i+1),description:fact,weight:1,scoringGuidance:["Match the stated fact."]}))},
+    sources:[{id:category,title:"Example reference",content:facts.join(" ")}],
+    modelOutputs:[
+      {modelId:"model-a",label:"Model A",provider:"sample",modelName:"Reference answer",answer:facts.join(" ")},
+      {modelId:"model-b",label:"Model B",provider:"sample",modelName:"Altered figures",answer:errors.join(" ")}
+    ],claimComparisons:[]};
+}
+
+evaluationSuites.push(
+  example("support","Customer Support Returns","Explain the return window and refund timing.",
+    ["Returns are accepted within 30 days.","Refunds take 5 business days."],
+    ["Returns are accepted within 60 days.","Refunds take 2 business days."]),
+  example("research","Research Summary","Report the survey size and response rate.",
+    ["The survey invited 800 participants.","The response rate was 65%."],
+    ["The survey invited 900 participants.","The response rate was 85%."]),
+  example("operations","Incident Report","Summarize the outage duration and impact.",
+    ["The service outage lasted 18 minutes.","The outage affected 240 users."],
+    ["The service outage lasted 8 minutes.","The outage affected 420 users."])
+);

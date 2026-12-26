@@ -23,9 +23,50 @@ jobs:
       - name: Unit tests
         run: python -m unittest -v
       - name: Benchmark and TypeScript parity
-        run: python benchmarks/run_benchmark.py
+        run: python benchmarks/run_benchmark.py --enforce-baseline
       - name: CLI smoke test
         run: python cli/evaluate.py --suite sample.json --min-score 85 --json-report "$RUNNER_TEMP/report.json" --html-report "$RUNNER_TEMP/report.html" > /dev/null
+
+      - name: Challenge benchmark and engine parity
+        run: |
+          set -o pipefail
+          python benchmarks/run_benchmark.py --cases benchmarks/challenge.json | tee "$RUNNER_TEMP/challenge.txt"
+          echo '### Synthetic challenge results' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          head -n 14 "$RUNNER_TEMP/challenge.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+
+  action-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ./
+        id: good
+        with:
+          suite: sample.json
+      - name: Verify passing outputs
+        env:
+          REPORTS: ${{ steps.good.outputs.reports }}
+          PASSED: ${{ steps.good.outputs.passed }}
+        run: |
+          test "$PASSED" = true
+          test -s "$REPORTS/report.json"
+          test -s "$REPORTS/report.html"
+      - name: Verify a low score fails the action
+        uses: ./
+        id: low
+        continue-on-error: true
+        with:
+          suite: benchmarks/below-threshold.json
+          min-score: '100'
+      - name: Require threshold failure
+        env:
+          RESULT: ${{ steps.low.outcome }}
+          PASSED: ${{ steps.low.outputs.passed }}
+        run: test "$RESULT" = failure && test "$PASSED" = false
 
   web:
     name: Lint and production build
@@ -40,3 +81,18 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run build
+      - name: Check the sample evaluation in Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
+          npm run start -- --hostname 127.0.0.1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:3000/ > /dev/null
+          cp tests/sample-browser.mjs "$RUNNER_TEMP/browser/"
+          node "$RUNNER_TEMP/browser/sample-browser.mjs"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-preview
+          path: preview/*.png
+          retention-days: 1
