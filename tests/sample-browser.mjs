@@ -50,7 +50,7 @@ async function checkSample() {
     await editor.getByLabel("Review note").fill("Checked the passage");
     await save.click();
 
-    await page.locator(".comparison > summary").click();
+    await page.getByText("Compare outputs · Regression check",{exact:true}).click();
     const compare=page.getByRole("button",{name:"Export comparison JSON"});
     const threshold=page.getByLabel("Allowed score drop");
     await threshold.fill("-1");
