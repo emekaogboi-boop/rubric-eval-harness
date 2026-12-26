@@ -167,3 +167,33 @@ See [SECURITY.md](SECURITY.md) for reporting and scope.
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md). Licensed under the [MIT License](LICENSE).
+
+## GitHub Actions integration
+
+Use this workflow in a repository containing a suite like [sample.json](sample.json). Replace FULL_COMMIT_SHA with the reviewed 40-character revision that contains action.yml. The runner needs Bash and Python 3.12. No provider credentials are needed.
+
+```yaml
+name: Answer quality
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: emekaogboi-boop/rubric-eval-harness@FULL_COMMIT_SHA
+        id: check
+        with:
+          suite: sample.json
+          min-score: '85'
+```
+
+The action fails below the threshold and writes the score to the run summary. Outputs are `score`, `passed` and `reports` (temporary directory with report.json and report.html). Reports may contain private evaluation data. They are not uploaded automatically. Configure the job as a required check in your repository if you want it to block merges.
+
+## Synthetic challenge set
+
+Run `python benchmarks/run_benchmark.py --cases benchmarks/challenge.json` for 60 additional examples in 15 groups. Each group shares one source across four verdicts. Labels are AI-authored and pending independent review. CI checks engine parity and reports these metrics separately. Only the original benchmark enforces quality thresholds.
