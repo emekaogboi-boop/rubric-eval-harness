@@ -49,3 +49,9 @@ jobs:
           curl --retry 12 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:3000/ > /dev/null
           cp tests/sample-browser.mjs "$RUNNER_TEMP/browser/"
           node "$RUNNER_TEMP/browser/sample-browser.mjs"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-preview
+          path: preview/*.png
+          retention-days: 1

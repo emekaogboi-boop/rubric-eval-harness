@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ClipboardList,
@@ -122,6 +122,29 @@ const scoreLabel: Record<Tone, string> = {
   neutral: "Not scored",
 };
 
+function Highlight({text, other}: {text:string; other:string}) {
+  const terms = new Set(other.toLowerCase().match(/[\p{L}\d]+(?:[.,]\d+)*%?/gu));
+  return <>{text.split(/([\p{L}\d]+(?:[.,]\d+)*%?)/gu).map((word,i)=>
+    i%2 && (word.length>3 || /\d/.test(word)) && terms.has(word.toLowerCase()) ?
+      <mark key={i}>{word}</mark> : word)}</>;
+}
+
+function Explorer({claims}: {claims:ClaimAssessment[]}) {
+  const [filter,set] = useState("all");
+  const groups = ["all",...new Set(claims.map(c=>c.verdict))];
+  return <div className="stack stack--tight">
+    <div className="rc-filters">{groups.map(group=>{
+      const count=claims.filter(c=>group==="all" || c.verdict===group).length;
+      return <button key={group} aria-pressed={filter===group} onClick={()=>set(group)}>
+        {group} · {count}
+        <i style={{width:(100*count/claims.length)+"%"}}/>
+      </button>;
+    })}</div>
+    <p className="caption">Open a claim to compare passages. Highlights show shared words and numbers only.</p>
+    {claims.filter(c=>filter==="all" || c.verdict===filter).map(c=><ClaimRow key={c.claimId} claim={c}/>)}
+  </div>;
+}
+
 function ClaimRow({ claim }: { claim: ClaimAssessment }) {
   return (
     <details className="claim">
@@ -134,7 +157,7 @@ function ClaimRow({ claim }: { claim: ClaimAssessment }) {
         <p className="caption">{verdictMeaning[claim.verdict]} {claim.rationale}</p>
         {claim.evidence.slice(0, 2).map((item, index) => (
           <blockquote className="quote" key={`${item.sourceId}-${index}`}>
-            “{item.quotedPassage}”
+            “<Highlight text={item.quotedPassage} other={claim.claim} />”
             <cite>{item.sourceTitle}{item.locator ? ` · ${item.locator}` : ""}</cite>
           </blockquote>
         ))}
@@ -343,35 +366,20 @@ export function ResultsDashboard({ onRunSample, state, result, stale, activeInde
         )}
       </Disclosure>
 
-      <Disclosure
+      <div id="trace"><Disclosure
         eyebrow="Claim evidence trace"
         title="Is each statement backed by your sources?"
         caption="The answer is split into statements and each one is checked against your source passages."
         defaultOpen
       >
         {evaluation.claims.length ? (
-          <>
-            <div className="row">
-              {(Object.keys(counts) as ClaimVerdict[])
-                .filter((verdict) => counts[verdict] > 0)
-                .map((verdict) => (
-                  <StatusPill key={verdict} tone={verdictTone[verdict]}>
-                    {counts[verdict]} {verdictLabel[verdict].toLowerCase()}
-                  </StatusPill>
-                ))}
-            </div>
-            <div className="stack stack--tight">
-              {evaluation.claims.map((claim) => (
-                <ClaimRow claim={claim} key={claim.claimId} />
-              ))}
-            </div>
-          </>
+          <Explorer key={result.ranAt+activeIndex} claims={evaluation.claims} />
         ) : (
           <EmptyState icon={<ClipboardList size={22} />} title="No statements found">
             This output has no checkable statements. Add a longer answer in step 3.
           </EmptyState>
         )}
-      </Disclosure>
+      </Disclosure></div>
 
       <Disclosure
         eyebrow="Judge reliability and position bias"

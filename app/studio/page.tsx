@@ -1,5 +1,6 @@
 "use client";
 
+import { StudioNav, RunChart } from "../components/studio-nav";
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
@@ -411,8 +412,11 @@ export default function Home() {
         </div>
       </header>
 
+      <div className="studio-frame">
+      <StudioNav ready={!!result} />
       <main className="shell">
-        <div className="stack">
+        <RunChart history={history} />
+        <div className="stack" id="inputs">
           <Card
             flush
             title="Set up your evaluation"
@@ -692,6 +696,7 @@ export default function Home() {
           </Card>
         </div>
 
+        <div id="scores">
         <ResultsDashboard
           onRunSample={sampleReady ? runEvaluation : undefined}
           state={status}
@@ -703,10 +708,11 @@ export default function Home() {
           judgeTrust={judgeTrust}
         />
 
-        <div className="shell__wide">
+        </div>
+        <div className="shell__wide" id="judges">
           <JudgeTrustPanel onAnalyzed={setJudgeTrust} />
         </div>
-      </main>
+      </main></div>
 
       <footer className="footer">
         API keys stay in memory for this tab and are never saved, logged in history, or included in exported reports.
