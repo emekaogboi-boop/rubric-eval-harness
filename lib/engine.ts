@@ -621,17 +621,44 @@ function contradictionKind(claimTokens: string[], clauseTokens: string[]): "nega
   return negationFlip ? "negation" : "antonym";
 }
 
+// Preserve short entity labels that ordinary tokenization drops (e.g. "Plan A").
+function entityKey(text: string) {
+  return text.toLowerCase().match(/\b(?:room|plan|team|group|model|site|route|product|class|option|phase|unit) [a-z]\b/)?.[0];
+}
+
+function extraDetail(claim: string, passage: string) {
+  const clean = (s:string) => s.toLowerCase().trim().replace(/[.!?]+$/, "");
+  const a=clean(claim), b=clean(passage);
+  if (b.length >= 10 && a.startsWith(b+" ") && !/^(?:and|or|but)$/.test(a.slice(b.length+1))) return true;
+  const reason=a.match(/\b(?:because of|because|due to|caused by|thanks to|attributed to|as a result of)\s+(.+)/);
+  return !!reason && !b.includes(reason[0]);
+}
+
+// Only align by position when every nonnumeric token is identical.
+function numericFrame(text:string) {
+  return text.toLowerCase().replace(/[.!?]+$/, "").replace(/\d+(?:[.,]\d+)*/g,"#");
+}
+
+function mass(text:string) {
+  const matches=[...text.matchAll(/(?<![\w.,+-])(\d{1,9})\s*(kilograms?|kg|grams?|g|milligrams?|mg)\b/gi)];
+  if(matches.length!==1 || /\/| per /i.test(text)) return;
+  const m=matches[0];
+  const scale=/^k/i.test(m[2])?1000000:/^m/i.test(m[2])?1:1000;
+  return {raw:m[0], value:Number(m[1])*scale};
+}
+
 function matchClaim(
   claim: string,
   claimId: string,
   sources: SourceDocument[],
 ): ClaimAssessment {
+  const entity = entityKey(claim);
   const claimTokens = tokenize(claim);
   const { quantities: claimQuantities, masked: claimMasked } = extractQuantities(claim);
   const uniqueClaimTokens = [...new Set(tokenize(claimMasked))];
   const hedged = hedgePattern.test(claim);
   const candidates = sources.flatMap((source) =>
-    splitPassages(source.content).map((passage) => {
+    splitPassages(source.content).filter(p => !entity || !entityKey(p) || entityKey(p)===entity).map((passage) => {
       const { quantities: passageQuantities, masked: passageMasked } = extractQuantities(passage);
       const sourceTokens = new Set(tokenize(passageMasked));
       const overlap = uniqueClaimTokens.filter((token) => sourceTokens.has(token)).length;
@@ -671,9 +698,15 @@ function matchClaim(
   }
 
   const overlap = best.overlapRatio;
-  const checks = claimQuantities.map((quantity) =>
-    checkQuantity(quantity, best.passageQuantities, hedged),
+  const aligned = claimQuantities.length>1 && claimQuantities.length===best.passageQuantities.length &&
+    numericFrame(claim)===numericFrame(best.passage);
+  const checks = claimQuantities.map((quantity,i) =>
+    checkQuantity(quantity, aligned?[best.passageQuantities[i]]:best.passageQuantities, hedged),
   );
+  if(checks.length===1 && checks[0].kind==="number" && best.passageQuantities.length===1){
+    const a=mass(claim), b=mass(best.passage);
+    if(a && b) checks[0]={kind:"number",claimValue:a.raw,sourceValue:b.raw,outcome:a.value===b.value?"exact":"conflict"};
+  }
   const conflict = checks.find((check) => check.outcome === "conflict");
   const absent = checks.find((check) => check.outcome === "absent");
   const flip = contradictionKind(claimTokens, bestClauseTokens(new Set(uniqueClaimTokens), best.passage));
@@ -698,6 +731,11 @@ function matchClaim(
   } else if (absent) {
     verdict = "unsupported";
     rationale = `The best-matching passage does not state a comparable value for ${absent.claimValue}.`;
+    relation = "context";
+    strength = 0.5;
+  } else if (extraDetail(claim,best.passage)) {
+    verdict = "unsupported";
+    rationale = "The claim adds a qualifier or cause not stated in the matched passage.";
     relation = "context";
     strength = 0.5;
   } else if (overlap >= 0.5) {

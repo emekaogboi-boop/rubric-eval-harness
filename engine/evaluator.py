@@ -657,7 +657,34 @@ def _contradiction_kind(claim_tokens: list[str], clause_tokens: list[str]) -> st
     return "negation" if negation_flip else "antonym"
 
 
+def _entity_key(text: str) -> str | None:
+    match = re.search(r"\b(?:room|plan|team|group|model|site|route|product|class|option|phase|unit) [a-z]\b", text.lower(), re.ASCII)
+    return match[0] if match else None
+
+
+def _extra_detail(claim: str, passage: str) -> bool:
+    a, b = (s.lower().strip().rstrip(".!?") for s in (claim, passage))
+    if len(b) >= 10 and a.startswith(b + " ") and a[len(b)+1:] not in ("and", "or", "but"):
+        return True
+    reason = re.search(r"\b(?:because of|because|due to|caused by|thanks to|attributed to|as a result of)\s+(.+)", a)
+    return bool(reason and reason[0] not in b)
+
+
+def _numeric_frame(text: str) -> str:
+    return re.sub(r"\d+(?:[.,]\d+)*", "#", text.lower().rstrip(".!?"), flags=re.ASCII)
+
+
+def _mass(text: str) -> tuple[str, int] | None:
+    matches = list(re.finditer(r"(?<![\w.,+-])(\d{1,9})\s*(kilograms?|kg|grams?|g|milligrams?|mg)\b", text, re.I | re.ASCII))
+    if len(matches) != 1 or "/" in text or " per " in text.lower():
+        return None
+    m = matches[0]
+    scale = {"k": 1000000, "m": 1, "g": 1000}[m[2][0].lower()]
+    return m[0], int(m[1]) * scale
+
+
 def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
+    entity = _entity_key(claim)
     claim_tokens = _tokenize(claim)
     claim_quantities, claim_masked = _extract_quantities(claim)
     unique_claim_tokens = list(dict.fromkeys(_tokenize(claim_masked)))
@@ -665,6 +692,8 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
     candidates: list[tuple[float, int, dict[str, Any], str, list[_Quantity]]] = []
     for source in sources:
         for passage in _split_passages(str(source.get("content", ""))):
+            if entity and _entity_key(passage) not in (None, entity):
+                continue
             passage_quantities, passage_masked = _extract_quantities(passage)
             passage_tokens = set(_tokenize(passage_masked))
             overlap = sum(token in passage_tokens for token in unique_claim_tokens)
@@ -695,7 +724,15 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
         }
 
     overlap, _, source, passage, passage_quantities = candidates[0]
-    checks = [_check_quantity(quantity, passage_quantities, hedged) for quantity in claim_quantities]
+    aligned = (len(claim_quantities) > 1 and len(claim_quantities) == len(passage_quantities)
+               and _numeric_frame(claim) == _numeric_frame(passage))
+    checks = [_check_quantity(q, [passage_quantities[i]] if aligned else passage_quantities, hedged)
+              for i, q in enumerate(claim_quantities)]
+    if len(checks) == 1 and checks[0]["kind"] == "number" and len(passage_quantities) == 1:
+        a, b = _mass(claim), _mass(passage)
+        if a and b:
+            checks[0] = dict(kind="number", claimValue=a[0], sourceValue=b[0],
+                             outcome="exact" if a[1] == b[1] else "conflict")
     conflict = next((check for check in checks if check["outcome"] == "conflict"), None)
     absent = next((check for check in checks if check["outcome"] == "absent"), None)
     flip = _contradiction_kind(
@@ -723,6 +760,11 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
         rationale = (
             f"The best-matching passage does not state a comparable value for {absent['claimValue']}."
         )
+        relation = "context"
+        strength = 0.5
+    elif _extra_detail(claim, passage):
+        verdict = "unsupported"
+        rationale = "The claim adds a qualifier or cause not stated in the matched passage."
         relation = "context"
         strength = 0.5
     elif overlap >= 0.5:
