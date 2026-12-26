@@ -49,8 +49,24 @@ async function checkSample() {
     assert.ok(await save.isDisabled());
     await editor.getByLabel("Review note").fill("Checked the passage");
     await save.click();
-    const download=page.waitForEvent("download");
+
+    await page.locator(".comparison > summary").click();
+    const compare=page.getByRole("button",{name:"Export comparison JSON"});
+    const threshold=page.getByLabel("Allowed score drop");
+    await threshold.fill("-1");
+    assert.ok(await compare.isDisabled());
+    await threshold.fill("100");
+    await page.getByLabel("Allowed additional unsupported claims").fill("999");
+    await page.getByText("Within limits",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Swap baseline"}).click();
+    const file=page.waitForEvent("download");
+    await compare.click();
+    const comparison=JSON.parse(await readFile(await (await file).path(),"utf8"));
+    assert.equal(comparison.baseline.label,"Output B");
+    assert.equal(comparison.rows[0].delta,comparison.candidate.evaluation.overallQualityScore-comparison.baseline.evaluation.overallQualityScore);
+    assert.equal(comparison.regression,false);
     const exportReview=page.getByRole("button",{name:"Export review JSON"});
+    const download=page.waitForEvent("download");
     await exportReview.click();
     const payload=JSON.parse(await readFile(await (await download).path(),"utf8"));
     const row=payload.outputs[0].entries.find(e=>e.history.length);
@@ -67,6 +83,7 @@ async function checkSample() {
     await page.getByText("Inputs changed. Run again to refresh.").waitFor();
     assert.ok(await report.isDisabled());
     assert.ok(await exportReview.isDisabled());
+    assert.ok(await compare.isDisabled());
   } finally {
     await browser.close();
   }

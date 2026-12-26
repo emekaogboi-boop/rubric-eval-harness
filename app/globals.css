@@ -1292,3 +1292,12 @@ pre {
 .review-grid b {font-size:18px;color:var(--link)}
 .reviewed {display:block;font-size:13px;color:var(--link)}
 .review-pair .quote {margin:0;padding:0;border:none}
+
+.comparison {padding:16px;overflow-wrap:anywhere;border-block:1px solid var(--border)}
+.comparison summary {cursor:pointer;color:var(--link);font-weight:600}
+.comparison table {width:100%;font-size:13px;table-layout:fixed}
+.comparison :is(td,th) {padding:7px 2px;text-align:right;border-bottom:1px solid var(--border)}
+.comparison th:first-child {width:40%;text-align:left}
+.comparison input {display:block;background:var(--surface);border:1px solid var(--border-strong);padding:8px;border-radius:8px;width:100%}
+.comparison .review-pair {margin:0;padding:0;border:0}
+.comparison .review-panel>* {min-width:0}

@@ -7,6 +7,7 @@ import {
   Gauge,
   Play,
 } from "lucide-react";
+import { Comparison } from "./comparison";
 import { redactDeep } from "@/lib/redact";
 import { calculateClaimVerificationScore, evaluateRubric, CLAIM_SCORE_WEIGHT, RUBRIC_SCORE_WEIGHT } from "@/lib/engine";
 import type { ReportOutput } from "@/lib/report";
@@ -404,6 +405,7 @@ export function ResultsDashboard({ reviews, saveDecision, secrets, onRunSample, 
         </p>
       </div>
 
+      {result.outputs.length===2 && <Comparison run={result} stale={stale} secrets={secrets}/>}
       <Disclosure
         eyebrow="Rubric scorecard"
         title="How each criterion scored"
