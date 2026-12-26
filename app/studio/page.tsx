@@ -1,5 +1,6 @@
 "use client";
 
+import { BatchPanel } from "../components/batch-panel";
 import { StudioNav, RunChart } from "../components/studio-nav";
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
@@ -712,6 +713,7 @@ export default function Home() {
         />
 
         </div>
+        <BatchPanel rubric={rubric} secrets={secrets}/>
         <div className="shell__wide" id="judges">
           <JudgeTrustPanel onAnalyzed={setJudgeTrust} />
         </div>

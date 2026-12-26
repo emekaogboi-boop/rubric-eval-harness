@@ -84,6 +84,27 @@ async function checkSample() {
     assert.ok(await report.isDisabled());
     assert.ok(await exportReview.isDisabled());
     assert.ok(await compare.isDisabled());
+    await page.getByRole("link",{name:"Batch",exact:true}).click();
+    const fileInput=page.getByLabel("Dataset file");
+    const upload=(name,text)=>fileInput.setInputFiles({name,mimeType:"text/plain",buffer:Buffer.from(text)});
+    const sample={evidence:"Revenue increased by 12%.",answer:"Revenue increased by 21%.",candidate:"Revenue increased by 12%."};
+    await upload("demo.csv",'evidence,answer\r\n"Hello, world","Hello\nworld"');
+    await page.getByText(/demo.csv · 1 valid/).waitFor();
+    await upload("bad.json","[");
+    await page.getByText(/Invalid JSON\./).waitFor();
+    await upload("demo.json",JSON.stringify([sample]));
+    await page.getByText(/demo.json · 1 valid/).waitFor();
+    await upload("mixed.jsonl",[JSON.stringify(sample),"{",JSON.stringify({...sample,candidate:""})].join("\n"));
+    await page.getByText(/mixed.jsonl · 2 valid · 1 invalid/).waitFor();
+    await page.getByRole("button",{name:"Run batch",exact:true}).click();
+    await page.getByText(/2 completed · 0 unfinished/).waitFor();
+    const batchDownload=page.waitForEvent("download");
+    await page.getByRole("button",{name:"Export batch JSON"}).click();
+    const batch=JSON.parse(await readFile(await (await batchDownload).path(),"utf8"));
+    assert.equal(batch.summary.paired,1);
+    assert.equal(batch.summary.invalid,1);
+    assert.equal(batch.summary.meanChange,batch.rows[0].candidate.overallQualityScore-batch.rows[0].baseline.overallQualityScore);
+    assert.equal(liveCalls,0);
   } finally {
     await browser.close();
   }

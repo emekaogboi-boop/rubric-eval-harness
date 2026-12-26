@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { ChartColumn, FileSearch, ListChecks, PanelLeft, Scale, Target } from "lucide-react";
+import { Layers, ChartColumn, FileSearch, ListChecks, PanelLeft, Scale, Target } from "lucide-react";
 import type { RunRecord } from "./results-dashboard";
 
 const links = [
@@ -8,6 +8,7 @@ const links = [
   ["inputs", "Evaluation", ListChecks],
   ["scores", "Results", Target],
   ["trace", "Evidence", FileSearch],
+  ["batch","Batch",Layers],
   ["judges", "Judge analysis", Scale],
 ] as const;
 
@@ -18,7 +19,7 @@ export function StudioNav({ready}: {ready:boolean}) {
       <PanelLeft size={18}/><span>Workspace</span>
     </button>
     {links.map(([id,label,Icon]) => id === "trace" && !ready ? null :
-      <a key={id} href={"#"+id} title={label} aria-label={label}>
+      <a key={id} onClick={()=>{if(id==="batch")document.getElementById("batch")?.setAttribute("open","");}} href={"#"+id} title={label} aria-label={label}>
         <Icon size={18}/><span>{label}</span>
       </a>)}
   </nav>;
