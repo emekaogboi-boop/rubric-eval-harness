@@ -433,8 +433,8 @@ export default function Home() {
           clearRun();setPresetId(saved.presetId);setPrompt(saved.prompt);setSourceText(saved.sourceText);
           setAnswers(saved.answers);setNames(saved.names);setRubric(saved.rubric);setResult(saved.result);
           setReviews(saved.reviews);setBatch(saved.batch);setMode("paste");setTab("rubric");setApiKey("");setAccessToken("");
-          setStatus(saved.result?"done":"idle");bump(x=>x+1);
-        }} clear={()=>{resetWorkspace();setBatch(undefined);setApiKey("");setAccessToken("");bump(x=>x+1);}}/>
+          setStatus(saved.result?"done":"idle");setJudgeTrust(null);bump(x=>x+1);
+        }} clear={()=>{resetWorkspace();setBatch(undefined);setApiKey("");setAccessToken("");setJudgeTrust(null);bump(x=>x+1);}}/>
         <div className="stack" id="inputs">
           <Card
             flush
@@ -730,12 +730,12 @@ export default function Home() {
         </div>
         <BatchPanel key={revision} batch={batch} set={setBatch} rubric={rubric} secrets={secrets}/>
         <div className="shell__wide" id="judges">
-          <JudgeTrustPanel onAnalyzed={setJudgeTrust} />
+          <JudgeTrustPanel key={revision} onAnalyzed={setJudgeTrust} />
         </div>
       </main></div>
 
       <footer className="footer">
-        API keys stay in memory for this tab and are never saved, logged in history, or included in exported reports.
+        Live generation sends credentials to the server for the request. Review exports before sharing them.
       </footer>
     </>
   );

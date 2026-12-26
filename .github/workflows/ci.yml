@@ -96,11 +96,3 @@ jobs:
           name: studio-preview
           path: preview/*.png
           retention-days: 1
-
-      - name: Prepare public demo images for repository
-        run: |
-          for f in home studio; do
-            echo "BEGIN-$f"
-            base64 -w 1024 "preview/$f.png"
-            echo "END-$f"
-          done

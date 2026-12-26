@@ -4,6 +4,14 @@ All notable changes are listed here, newest first.
 
 ## Unreleased
 
+### Studio and automation
+
+- Added an interactive landing page, six studio presets, comparison thresholds and human review history.
+- Added local profile snapshots and batch evaluation for CSV, JSON and JSONL.
+- Added a reusable GitHub Action, browser tests and a separate synthetic challenge set.
+- Improved quantity alignment, mass comparisons, temperature signs and detection of unsupported qualifiers.
+
+
 ### Added (web app: JudgeTrust and position-bias workflow)
 - A full-width **Judge reliability and position bias** panel (`app/components/judge-trust-panel.tsx`).
   Paste JSON, upload a `.json` file, or load a sample trial (balanced crossover, too few
