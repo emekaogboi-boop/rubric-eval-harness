@@ -8,6 +8,18 @@ permissions:
   contents: read
 
 jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Review release inventory
+        run: |
+          git ls-files | paste -sd ',' -
+          echo INVENTORY_END
+          git grep -IlEi 'codex|chatgpt|copilot|claude|co-authored|generated (by|with)|written (by|with)|assisted by|cursor ai|ai[- ](generated|authored|assisted)|as an ai|prompt engineering|agentic' -- . ':!.github/workflows/ci.yml' | paste -sd ',' -
+          echo SEARCH_END
+          git grep -Ilw 'AI' -- . | paste -sd ',' -
+          echo TERMS_END
   python:
     name: Python tests and benchmark
     runs-on: ubuntu-latest
