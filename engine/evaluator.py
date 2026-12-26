@@ -674,6 +674,14 @@ def _numeric_frame(text: str) -> str:
     return re.sub(r"\d+(?:[.,]\d+)*", "#", text.lower().rstrip(".!?"), flags=re.ASCII)
 
 
+def _temperature(text: str):
+    m = re.search(r"(?:^|\s)((minus |negative |positive |plus |[+-])?(\d{1,4})\s*(?:degrees?\s+|°\s*)(celsius|fahrenheit|c|f)\b)", text, re.I)
+    if m:
+        sign = -1 if (m[2] or "").lower() in ("minus ", "negative ", "-") else 1
+        return m[1], m[4][0].lower(), int(m[3]) * sign
+    return None
+
+
 def _mass(text: str) -> tuple[str, int] | None:
     matches = list(re.finditer(r"(?<![\w.,+-])(\d{1,9})\s*(kilograms?|kg|grams?|g|milligrams?|mg)\b", text, re.I | re.ASCII))
     if len(matches) != 1 or "/" in text or " per " in text.lower():
@@ -725,10 +733,16 @@ def _match_claim(claim: str, claim_id: str, sources: list[dict[str, Any]]) -> di
 
     overlap, _, source, passage, passage_quantities = candidates[0]
     aligned = (len(claim_quantities) > 1 and len(claim_quantities) == len(passage_quantities)
-               and _numeric_frame(claim) == _numeric_frame(passage))
+               and (_numeric_frame(claim) == _numeric_frame(passage)
+                    or (all(q.kind == "date" for q in claim_quantities)
+                        and claim_masked.lower() == _extract_quantities(passage)[1].lower())))
     checks = [_check_quantity(q, [passage_quantities[i]] if aligned else passage_quantities, hedged)
               for i, q in enumerate(claim_quantities)]
     if len(checks) == 1 and checks[0]["kind"] == "number" and len(passage_quantities) == 1:
+        x, y = _temperature(claim), _temperature(passage)
+        if x and y and x[1] == y[1]:
+            checks[0] = dict(kind="number", claimValue=x[0], sourceValue=y[0],
+                             outcome="exact" if x[2] == y[2] else "conflict")
         a, b = _mass(claim), _mass(passage)
         if a and b:
             checks[0] = dict(kind="number", claimValue=a[0], sourceValue=b[0],

@@ -639,6 +639,11 @@ function numericFrame(text:string) {
   return text.toLowerCase().replace(/[.!?]+$/, "").replace(/\d+(?:[.,]\d+)*/g,"#");
 }
 
+function temperature(text:string) {
+  const m=text.match(/(?:^|\s)((minus |negative |positive |plus |[+-])?(\d{1,4})\s*(?:degrees?\s+|°\s*)(celsius|fahrenheit|c|f)\b)/i);
+  if(m) return {raw:m[1],unit:m[4][0].toLowerCase(),value:Number(m[3])*(/^(minus|negative|-)/i.test(m[2]??"")?-1:1)};
+}
+
 function mass(text:string) {
   const matches=[...text.matchAll(/(?<![\w.,+-])(\d{1,9})\s*(kilograms?|kg|grams?|g|milligrams?|mg)\b/gi)];
   if(matches.length!==1 || /\/| per /i.test(text)) return;
@@ -699,11 +704,13 @@ function matchClaim(
 
   const overlap = best.overlapRatio;
   const aligned = claimQuantities.length>1 && claimQuantities.length===best.passageQuantities.length &&
-    numericFrame(claim)===numericFrame(best.passage);
+    (numericFrame(claim)===numericFrame(best.passage) || (claimQuantities.every(q=>q.kind==="date") && claimMasked.toLowerCase()===extractQuantities(best.passage).masked.toLowerCase()));
   const checks = claimQuantities.map((quantity,i) =>
     checkQuantity(quantity, aligned?[best.passageQuantities[i]]:best.passageQuantities, hedged),
   );
   if(checks.length===1 && checks[0].kind==="number" && best.passageQuantities.length===1){
+    const x=temperature(claim),y=temperature(best.passage);
+    if(x && y && x.unit===y.unit) checks[0]={kind:"number",claimValue:x.raw,sourceValue:y.raw,outcome:x.value===y.value?"exact":"conflict"};
     const a=mass(claim), b=mass(best.passage);
     if(a && b) checks[0]={kind:"number",claimValue:a.raw,sourceValue:b.raw,outcome:a.value===b.value?"exact":"conflict"};
   }
