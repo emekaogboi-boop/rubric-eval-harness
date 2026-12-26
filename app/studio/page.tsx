@@ -23,7 +23,7 @@ import { redactSecrets } from "@/lib/redact";
 import { buildHtmlReport, buildJsonReport, type ReportInput } from "@/lib/report";
 import type { EvaluationRubric, JudgeTrust, RubricCriterion, RubricScale, SourceDocument } from "@/lib/types";
 import { JudgeTrustPanel } from "../components/judge-trust-panel";
-import { ResultsDashboard, type RunRecord, type RunResult } from "../components/results-dashboard";
+import { ResultsDashboard, type Decision, type RunRecord, type RunResult } from "../components/results-dashboard";
 import { ThemeToggle } from "../components/theme-toggle";
 import {
 
@@ -107,6 +107,7 @@ export default function Home() {
   const [accessToken, setAccessToken] = useState("");
 
   const [status, setStatus] = useState<RunStatus>("idle");
+  const [reviews, setReviews] = useState<Decision[]>([]);
   const [result, setResult] = useState<RunResult | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [runError, setRunError] = useState("");
@@ -154,6 +155,7 @@ export default function Home() {
 
   function clearRun() {
     setStatus("idle");
+    setReviews([]);
     setResult(null);
     setActiveIndex(0);
     setRunError("");
@@ -337,6 +339,7 @@ export default function Home() {
         prompt,
         evidence: sourceText,
       };
+      setReviews([]);
       setResult(run);
       setActiveIndex(0);
       setStatus("done");
@@ -697,7 +700,7 @@ export default function Home() {
         </div>
 
         <div id="scores">
-        <ResultsDashboard
+        <ResultsDashboard reviews={reviews} saveDecision={item=>setReviews(old=>[...old,item])} secrets={secrets}
           onRunSample={sampleReady ? runEvaluation : undefined}
           state={status}
           result={result}

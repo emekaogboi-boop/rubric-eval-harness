@@ -7,7 +7,8 @@ import {
   Gauge,
   Play,
 } from "lucide-react";
-import { CLAIM_SCORE_WEIGHT, RUBRIC_SCORE_WEIGHT } from "@/lib/engine";
+import { redactDeep } from "@/lib/redact";
+import { calculateClaimVerificationScore, evaluateRubric, CLAIM_SCORE_WEIGHT, RUBRIC_SCORE_WEIGHT } from "@/lib/engine";
 import type { ReportOutput } from "@/lib/report";
 import type {
   ClaimAssessment,
@@ -129,7 +130,63 @@ function Highlight({text, other}: {text:string; other:string}) {
       <mark key={i}>{word}</mark> : word)}</>;
 }
 
-function Explorer({claims}: {claims:ClaimAssessment[]}) {
+function reviewOutput(run:RunResult,index:number,reviews:Decision[]) {
+  const {evaluation,label,modelName,answer}=run.outputs[index];
+  const entries=evaluation.claims.map(claim=>{
+    const history=reviews.filter(r=>r.index===index && r.id===claim.claimId);
+    return {original:claim,history,reviewedVerdict:history.at(-1)?.verdict ?? null};
+  });
+  const claims=entries.map(e=>({...e.original,verdict:e.reviewedVerdict ?? e.original.verdict}));
+  const weighted=calculateClaimVerificationScore(claims);
+  const sources=run.evidence.trim()?[{id:"workspace-reference",title:"Workspace reference",content:run.evidence}]:[];
+  const rubric=run.rubric.criteria.length?evaluateRubric(run.rubric,claims,sources).rubricScore:null;
+  const overall=rubric===null?weighted:Math.round(rubric*RUBRIC_SCORE_WEIGHT+weighted*CLAIM_SCORE_WEIGHT);
+  return {label,modelName,answer,originalScores:{overall:evaluation.overallQualityScore,weighted:evaluation.claimVerificationScore,rubric:evaluation.rubricScore},
+    reviewedScores:{overall,weighted,rubric},entries};
+}
+
+function ReviewSummary({run,index,reviews,secrets,stale}:{run:RunResult;index:number;reviews:Decision[];secrets:string[];stale:boolean}){
+  const data=reviewOutput(run,index,reviews);
+  const done=data.entries.filter(e=>e.reviewedVerdict).length;
+  function download(){
+    if(stale || !reviews.length) return;
+    const payload=redactDeep({version:1,suite:run.suiteTitle,ranAt:run.ranAt,prompt:run.prompt,evidence:run.evidence,rubric:run.rubric,
+      outputs:run.outputs.map((_,i)=>reviewOutput(run,i,reviews))},secrets);
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));
+    link.download="rubriccheck-review.json";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  }
+  return <section className="review-panel">
+    <strong>Human review · {data.label} · {done}/{data.entries.length} reviewed</strong>
+    <div className="review-grid" aria-live="polite">{(["overall","weighted","rubric"] as const).map(k=>
+      <div key={k}>{k==="weighted"?"Weighted claims":k==="overall"?"Overall":"Rubric"}<br/>
+        <b>{data.originalScores[k]??"—"} → {data.reviewedScores[k]??"—"}</b></div>)}</div>
+    <p className="caption">Original → reviewed. Pending claims keep their automatic verdict. Standard reports retain original scores.</p>
+    <p className="caption">Export before rerunning, changing presets, resetting or leaving. Reviews last for this run only.</p>
+    <Button disabled={stale || !reviews.length} onClick={download}>Export review JSON</Button>
+  </section>;
+}
+
+function Editor({claim,index,reviews,saveDecision,stale}:{claim:ClaimAssessment;index:number;stale:boolean;reviews:Decision[];saveDecision:DashboardProps["saveDecision"]}){
+  const past=reviews.filter(r=>r.index===index && r.id===claim.claimId);
+  const [choice,choose]=useState(past.at(-1)?.verdict??claim.verdict);
+  const [note,write]=useState("");
+  const changed=choice!==claim.verdict;
+  return <div className="review-panel">
+    <label>Reviewer verdict<select value={choice} onChange={e=>choose(e.target.value as ClaimVerdict)}>
+      {(Object.keys(verdictLabel) as ClaimVerdict[]).map(v=><option key={v} value={v}>{verdictLabel[v]}</option>)}
+    </select></label>
+    <label>Review note {changed?"(required)":"(optional)"}<textarea value={note} maxLength={2000} onChange={e=>write(e.target.value)}/></label>
+    <Button disabled={stale || (changed && !note.trim())} onClick={()=>{
+      saveDecision({index,id:claim.claimId,verdict:choice,note:note.trim(),at:new Date().toISOString()});write("");
+    }}>{changed?"Save correction":"Accept verdict"}</Button>
+    {past.map((r,i)=><p key={i}><b>{verdictLabel[r.verdict]}</b> · {new Date(r.at).toLocaleString()} {r.note}</p>)}
+  </div>;
+}
+
+function Explorer({claims,index,reviews,saveDecision,stale}: {claims:ClaimAssessment[];index:number;reviews:Decision[];saveDecision:DashboardProps["saveDecision"];stale:boolean}) {
   const [filter,set] = useState("all");
   const groups = ["all",...new Set(claims.map(c=>c.verdict))];
   return <div className="stack stack--tight">
@@ -141,21 +198,29 @@ function Explorer({claims}: {claims:ClaimAssessment[]}) {
       </button>;
     })}</div>
     <p className="caption">Open a claim to compare passages. Highlights show shared words and numbers only.</p>
-    {claims.filter(c=>filter==="all" || c.verdict===filter).map(c=><ClaimRow key={c.claimId} claim={c}/>)}
+    {claims.filter(c=>filter==="all" || c.verdict===filter).map(c=><ClaimRow key={c.claimId} claim={c} reviewed={reviews.filter(r=>r.index===index && r.id===c.claimId).at(-1)?.verdict}><Editor claim={c} index={index} reviews={reviews} saveDecision={saveDecision} stale={stale}/></ClaimRow>)}
   </div>;
 }
 
-function ClaimRow({ claim }: { claim: ClaimAssessment }) {
+function percentGap(a:string,b?:string){
+  const pattern=/^(\d+(?:\.\d+)?)\s*%$/;
+  const x=a.match(pattern),y=b?.match(pattern);
+  if(!x||!y)return "";
+  const delta=Math.abs(Number(x[1])-Number(y[1]));
+  return delta && Number.isFinite(delta)?" · "+Number(delta.toPrecision(10))+" percentage points":"";
+}
+
+function ClaimRow({ claim, children, reviewed }: { claim: ClaimAssessment; children:ReactNode; reviewed?:ClaimVerdict }) {
   return (
     <details className="claim">
       <summary>
         <StatusPill tone={verdictTone[claim.verdict]}>{verdictLabel[claim.verdict]}</StatusPill>
-        <span className="claim__text">{claim.claim}</span>
+        <span className="claim__text">{claim.claim}{reviewed && <strong className="reviewed">Reviewed · {verdictLabel[reviewed]}</strong>}</span>
         <ChevronDown size={16} className="claim__chevron" aria-hidden="true" />
       </summary>
       <div className="claim__detail">
         <p className="caption">{verdictMeaning[claim.verdict]} {claim.rationale}</p>
-        {claim.evidence.slice(0, 2).map((item, index) => (
+        <div className="review-pair"><div><b>Answer</b><p><Highlight text={claim.claim} other={claim.evidence[0]?.quotedPassage??""}/></p></div><div><b>Source</b>{claim.evidence.map((item, index) => (
           <blockquote className="quote" key={`${item.sourceId}-${index}`}>
             “<Highlight text={item.quotedPassage} other={claim.claim} />”
             <cite>{item.sourceTitle}{item.locator ? ` · ${item.locator}` : ""}</cite>
@@ -168,7 +233,7 @@ function ClaimRow({ claim }: { claim: ClaimAssessment }) {
               : "No passage was close enough to quote."}
           </p>
         )}
-        {claim.matchScore !== undefined && claim.matchScore > 0 && (
+        </div></div>{claim.matchScore !== undefined && (
           <p className="caption">
             Word overlap with the best passage: {Math.round(claim.matchScore * 100)}%. This counts shared key words, not meaning.
           </p>
@@ -177,14 +242,15 @@ function ClaimRow({ claim }: { claim: ClaimAssessment }) {
           <div className="row">
             {claim.quantityChecks.map((check, index) => (
               <span className="row" key={`${check.claimValue}-${index}`}>
-                <span className="secondary">{check.claimValue}</span>
+                <span className="secondary">Answer {check.claimValue} · Source {check.sourceValue??"missing"}
+                {percentGap(check.claimValue,check.sourceValue)}</span>
                 <StatusPill tone={quantityTone[check.outcome]}>{quantityLabel[check.outcome]}</StatusPill>
               </span>
             ))}
           </div>
         )}
       </div>
-    </details>
+    {children}</details>
   );
 }
 
@@ -199,7 +265,11 @@ function Kpi({ label, value, unit, pill, caption }: { label: string; value: stri
   );
 }
 
+export type Decision = { index:number; id:string; verdict:ClaimVerdict; note:string; at:string };
 interface DashboardProps {
+  reviews:Decision[];
+  saveDecision:(item:Decision)=>void;
+  secrets:string[];
   state: "idle" | "loading" | "done";
   onRunSample?: () => void;
   result: RunResult | null;
@@ -210,7 +280,7 @@ interface DashboardProps {
   judgeTrust?: JudgeTrust | null;
 }
 
-export function ResultsDashboard({ onRunSample, state, result, stale, activeIndex, onActiveChange, history, judgeTrust }: DashboardProps) {
+export function ResultsDashboard({ reviews, saveDecision, secrets, onRunSample, state, result, stale, activeIndex, onActiveChange, history, judgeTrust }: DashboardProps) {
   if (state === "loading") {
     return (
       <Card title="Results" description="Scoring your outputs…">
@@ -366,14 +436,14 @@ export function ResultsDashboard({ onRunSample, state, result, stale, activeInde
         )}
       </Disclosure>
 
-      <div id="trace"><Disclosure
+      <div id="trace"><ReviewSummary run={result} index={activeIndex} reviews={reviews} secrets={secrets} stale={stale}/><Disclosure
         eyebrow="Claim evidence trace"
         title="Is each statement backed by your sources?"
         caption="The answer is split into statements and each one is checked against your source passages."
         defaultOpen
       >
         {evaluation.claims.length ? (
-          <Explorer key={result.ranAt+activeIndex} claims={evaluation.claims} />
+          <Explorer index={activeIndex} reviews={reviews} saveDecision={saveDecision} stale={stale} key={result.ranAt+activeIndex} claims={evaluation.claims} />
         ) : (
           <EmptyState icon={<ClipboardList size={22} />} title="No statements found">
             This output has no checkable statements. Add a longer answer in step 3.

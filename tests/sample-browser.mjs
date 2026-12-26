@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 
@@ -38,6 +39,26 @@ async function checkSample() {
     await page.locator(".claim summary").first().click();
     await page.locator(".claim[open] .claim__detail").first().waitFor();
     await page.screenshot({path:"preview/trace.png"});
+    const editor=page.locator(".claim[open]").first();
+    await editor.getByRole("button",{name:"Accept verdict"}).click();
+    const choice=editor.getByLabel("Reviewer verdict");
+    const original=await choice.inputValue();
+    const corrected=original==="supported"?"contradicted":"supported";
+    await choice.selectOption(corrected);
+    const save=editor.getByRole("button",{name:"Save correction"});
+    assert.ok(await save.isDisabled());
+    await editor.getByLabel("Review note").fill("Checked the passage");
+    await save.click();
+    const download=page.waitForEvent("download");
+    const exportReview=page.getByRole("button",{name:"Export review JSON"});
+    await exportReview.click();
+    const payload=JSON.parse(await readFile(await (await download).path(),"utf8"));
+    const row=payload.outputs[0].entries.find(e=>e.history.length);
+    assert.equal(row.original.verdict,original);
+    assert.equal(row.reviewedVerdict,corrected);
+    assert.equal(row.history.length,2);
+    assert.notEqual(payload.outputs[0].originalScores.weighted,payload.outputs[0].reviewedScores.weighted);
+    await page.screenshot({path:"preview/review.png"});
     assert.equal(liveCalls, 0);
     const report = page.getByRole("button", { name: "Export Report" });
     assert.ok(await report.isEnabled());
@@ -45,6 +66,7 @@ async function checkSample() {
     await page.locator("textarea:visible").first().fill("Revised evidence");
     await page.getByText("Inputs changed. Run again to refresh.").waitFor();
     assert.ok(await report.isDisabled());
+    assert.ok(await exportReview.isDisabled());
   } finally {
     await browser.close();
   }

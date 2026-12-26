@@ -1284,3 +1284,11 @@ pre {
 .studio-frame [id] {scroll-margin-top:200px}
 .run-chart {padding:15px}
 }
+
+.review-panel,.review-pair {display:grid;gap:12px;padding:16px;margin:12px 0;overflow-wrap:anywhere;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-sunken);font-size:14px}
+.review-pair {grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
+.review-panel :is(select,textarea){display:block;width:100%;padding:10px;margin-top:6px;background:var(--surface);border:1px solid var(--border-strong);border-radius:8px;color:var(--text)}
+.review-grid {display:flex;flex-wrap:wrap;gap:16px;color:var(--text-secondary)}
+.review-grid b {font-size:18px;color:var(--link)}
+.reviewed {display:block;font-size:13px;color:var(--link)}
+.review-pair .quote {margin:0;padding:0;border:none}
